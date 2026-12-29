@@ -54,10 +54,14 @@ import move_journal
 import xmp_sidecar
 import raw_preview
 import ffmpeg_tools
+import constellation
+import folder_tidy
+import ui_icons
+import preview_gallery
 
 # Unica fonte di verita' per la versione installata: usata sia nella UI che nel check
 # aggiornamenti, cosi' non si scorda di allinearle a mano ad ogni release.
-APP_VERSION = "1.4.5"
+APP_VERSION = "1.5.0"
 
 def _version_tuple(v):
     """'1.10.2' -> (1, 10, 2). Confrontare tuple di interi, non le stringhe: '1.10.0' > '1.2.0'
@@ -277,7 +281,7 @@ class DatariumApp(ctk.CTk):
         self.hash_source_folder_2 = ctk.StringVar(value="")
         self.hash_shutdown_after = ctk.BooleanVar(value=False)
         self.hash_quick_mode = ctk.BooleanVar(value=False)
-        self.selected_hash_algo = ctk.StringVar(value="-Scegli-")
+        self.selected_hash_algo = ctk.StringVar(value=self.HASH_AUTO)
         self.highlight_dups = ctk.BooleanVar(value=True)
         self.compare_contents = ctk.BooleanVar(value=False)
         self.recent_hash_files = []
@@ -346,7 +350,7 @@ class DatariumApp(ctk.CTk):
         self.sync_verify = ctk.BooleanVar(value=True)
         self.sync_exclude = ctk.StringVar(value="")
         self.sync_mode_var = ctk.StringVar(value="Bidirezionale (vince il file più recente)")
-        self.sync_show = {k: ctk.BooleanVar(value=(k != "identical")) for k in ("only_a", "only_b", "different", "identical")}
+        self.sync_show = {k: ctk.BooleanVar(value=(k != "identical")) for k in ("only_a", "only_b", "different", "moved", "identical")}
         self.sync_rows = []
         self.sync_busy = False
 
@@ -457,12 +461,12 @@ class DatariumApp(ctk.CTk):
             self.show_page("OrganizerHome")
 
     def setup_sidebar(self):
-        self.sidebar = ctk.CTkFrame(self, width=200, corner_radius=0)
+        self.sidebar = ctk.CTkFrame(self, width=204, corner_radius=0)
         self.sidebar.grid(row=0, column=0, sticky="nsew")
 
         # Testata: nome del prodotto + firma della casa madre (identita' Nexflamma, vedi brand.py)
         brand_box = ctk.CTkFrame(self.sidebar, fg_color="transparent", border_width=0)
-        brand_box.grid(row=0, column=0, padx=20, pady=(22, 20), sticky="w")
+        brand_box.grid(row=0, column=0, padx=20, pady=(18, 12), sticky="w")
         self.logo_lbl = ctk.CTkLabel(brand_box, text="DATARIUM", font=ctk.CTkFont(size=24, weight="bold"))
         self.logo_lbl.pack(anchor="w")
         firma = ctk.CTkFrame(brand_box, fg_color="transparent", border_width=0)
@@ -475,64 +479,47 @@ class DatariumApp(ctk.CTk):
             pass
         ctk.CTkLabel(firma, text=brand.FIRMA, font=ctk.CTkFont(size=12), text_color=ergo.MUTED).pack(side="left")
 
-        # Voci di navigazione: niente emoji (solo testo), con uno stato attivo
-        # visibile (sfondo tonale blu) che prima non esisteva -- l'utente non aveva
-        # modo di vedere a colpo d'occhio in che pagina si trovava, solo l'hover al
-        # passaggio del mouse.
-        self.NAV_INACTIVE = {"fg_color": "transparent", "text_color": ("gray10", "gray90")}
+        # Voci di navigazione, raggruppate per scopo; quella attiva ha sfondo e icona arancioni.
+        self.NAV_INACTIVE = {"fg_color": "transparent", "text_color": brand.TEXT}
         self.NAV_ACTIVE = {"fg_color": brand.ACCENT_SOFT, "text_color": brand.ACCENT_TEXT}
-        self._nav_buttons = {}
+        self._nav_buttons, self._nav_icons = {}, {}
+        self.sidebar.grid_columnconfigure(0, weight=1)
 
-        self.btn_home = ctk.CTkButton(self.sidebar, text="Home", hover_color=brand.ACCENT_SOFT_HOVER, anchor="w", command=lambda: self.show_page("Home"), **self.NAV_INACTIVE)
-        self.btn_home.grid(row=1, column=0, padx=20, pady=5, sticky="ew")
-        self._nav_buttons["Home"] = self.btn_home
+        def item(row, key, attr, text, icon, command):
+            btn = ctk.CTkButton(self.sidebar, text=text, image=ui_icons.icon(icon), anchor="w", height=32, corner_radius=8,
+                                hover_color=brand.ACCENT_SOFT_HOVER, command=command, **self.NAV_INACTIVE)
+            btn.grid(row=row, column=0, padx=12, pady=1, sticky="ew")
+            setattr(self, attr, btn)
+            self._nav_buttons[key], self._nav_icons[key] = btn, icon
 
-        self.btn_organizer = ctk.CTkButton(self.sidebar, text="Organizer", hover_color=brand.ACCENT_SOFT_HOVER, anchor="w", command=self.go_to_organizer, **self.NAV_INACTIVE)
-        self.btn_organizer.grid(row=2, column=0, padx=20, pady=5, sticky="ew")
-        self._nav_buttons["Organizer"] = self.btn_organizer
+        def section(row, text):
+            ctk.CTkLabel(self.sidebar, text=text, font=ctk.CTkFont(size=12), text_color=ergo.MUTED, height=18,
+                         anchor="w").grid(row=row, column=0, padx=20, pady=(12, 3), sticky="ew")
 
-        self.btn_autotag = ctk.CTkButton(self.sidebar, text="Auto Tag", hover_color=brand.ACCENT_SOFT_HOVER, anchor="w", command=lambda: self.show_page("AutoTag"), **self.NAV_INACTIVE)
-        self.btn_autotag.grid(row=3, column=0, padx=20, pady=5, sticky="ew")
-        self._nav_buttons["AutoTag"] = self.btn_autotag
-
-        self.btn_hash = ctk.CTkButton(self.sidebar, text="Hash Check", hover_color=brand.ACCENT_SOFT_HOVER, anchor="w", command=lambda: self.show_page("HashHome"), **self.NAV_INACTIVE)
-        self.btn_hash.grid(row=4, column=0, padx=20, pady=5, sticky="ew")
-        self._nav_buttons["Hash"] = self.btn_hash
-
-        self.btn_offload = ctk.CTkButton(self.sidebar, text="Offload", hover_color=brand.ACCENT_SOFT_HOVER, anchor="w", command=lambda: self.show_page("OffloadHome"), **self.NAV_INACTIVE)
-        self.btn_offload.grid(row=5, column=0, padx=20, pady=5, sticky="ew")
-        self._nav_buttons["Offload"] = self.btn_offload
-
-        self.btn_sync = ctk.CTkButton(self.sidebar, text="Sincronizza Dischi", hover_color=brand.ACCENT_SOFT_HOVER, anchor="w", command=lambda: self.show_page("Sync"), **self.NAV_INACTIVE)
-        self.btn_sync.grid(row=6, column=0, padx=20, pady=5, sticky="ew")
-        self._nav_buttons["Sync"] = self.btn_sync
-
-        self.btn_cull = ctk.CTkButton(self.sidebar, text="Selezione Foto", hover_color=brand.ACCENT_SOFT_HOVER, anchor="w", command=lambda: self.show_page("Cull"), **self.NAV_INACTIVE)
-        self.btn_cull.grid(row=7, column=0, padx=20, pady=5, sticky="ew")
-        self._nav_buttons["Cull"] = self.btn_cull
-
-        self.btn_people = ctk.CTkButton(self.sidebar, text="Persone", hover_color=brand.ACCENT_SOFT_HOVER, anchor="w", command=lambda: self.show_page("People"), **self.NAV_INACTIVE)
-        self.btn_people.grid(row=8, column=0, padx=20, pady=5, sticky="ew")
-        self._nav_buttons["People"] = self.btn_people
-
-        # Bottom Buttons
-        self.sidebar.grid_rowconfigure(9, weight=1)
-
-        self.btn_settings = ctk.CTkButton(self.sidebar, text="Impostazioni", hover_color=brand.ACCENT_SOFT_HOVER, anchor="w", command=lambda: self.show_page("Settings"), **self.NAV_INACTIVE)
-        self.btn_settings.grid(row=10, column=0, padx=20, pady=10, sticky="ew")
-        self._nav_buttons["Settings"] = self.btn_settings
+        item(1, "Home", "btn_home", "Home", "home", lambda: self.show_page("Home"))
+        section(2, "Metti in ordine")
+        item(3, "Organizer", "btn_organizer", "Riordina cartella", "folder", self.go_to_organizer)
+        item(4, "AutoTag", "btn_autotag", "Crea album", "album", lambda: self.show_page("AutoTag"))
+        item(5, "Cull", "btn_cull", "Scegli le foto", "photos", lambda: self.show_page("Cull"))
+        item(6, "People", "btn_people", "Persone", "people", lambda: self.show_page("People"))
+        section(7, "Copia e controlla")
+        item(8, "Offload", "btn_offload", "Copia sicura", "copy", lambda: self.show_page("OffloadHome"))
+        item(9, "Sync", "btn_sync", "Sincronizza dischi", "sync", lambda: self.show_page("Sync"))
+        item(10, "Hash", "btn_hash", "Verifica file", "verify", lambda: self.show_page("HashHome"))
+        self.sidebar.grid_rowconfigure(11, weight=1)
+        item(12, "Settings", "btn_settings", "Impostazioni", "settings", lambda: self.show_page("Settings"))
 
         self.appearance_mode_segmented = ctk.CTkSegmentedButton(self.sidebar, values=["Scuro", "Chiaro", "Sistema"], command=self.change_appearance_mode)
-        self.appearance_mode_segmented.grid(row=11, column=0, padx=20, pady=(10, 4), sticky="ew")
+        self.appearance_mode_segmented.grid(row=13, column=0, padx=12, pady=(8, 4), sticky="ew")
         self.appearance_mode_segmented.set(self.appearance_pref)
 
         self.help_btn = ctk.CTkButton(self.sidebar, text="Guida e scorciatoie (F1)", height=28, fg_color="transparent",
-                                      border_width=1, text_color=("gray10", "gray90"), command=self.show_help)
-        self.help_btn.grid(row=12, column=0, padx=20, pady=(4, 24), sticky="ew")
+                                      border_width=1, text_color=brand.TEXT, command=self.show_help)
+        self.help_btn.grid(row=14, column=0, padx=12, pady=(4, 16), sticky="ew")
 
         # Tooltip con la scorciatoia: la navigazione rapida si scopre senza leggere la guida.
         mod = self._shortcut_mod_label()
-        for (key, label), btn_name in zip(self.NAV_SHORTCUTS, ("btn_home", "btn_organizer", "btn_autotag", "btn_hash", "btn_offload", "btn_sync", "btn_cull", "btn_people")):
+        for (key, label), btn_name in zip(self.NAV_SHORTCUTS, ("btn_home", "btn_organizer", "btn_autotag", "btn_cull", "btn_people", "btn_offload", "btn_sync", "btn_hash")):
             ergo.tooltip(getattr(self, btn_name), f"{label}  ({mod}+{key})")
         ergo.tooltip(self.btn_settings, f"Impostazioni  ({mod}+,)")
 
@@ -557,22 +544,19 @@ class DatariumApp(ctk.CTk):
     def init_organizer_page(self):
         page = ctk.CTkFrame(self.content_container, fg_color="transparent")
         self.pages["OrganizerHome"] = page
-        
-        ctk.CTkLabel(page, text="Organizer AI", font=ctk.CTkFont(size=28, weight="bold")).pack(anchor="w", pady=(0, 20))
-        
-        box = ctk.CTkFrame(page, corner_radius=15, border_width=1, border_color=("gray85", "gray15"))
-        box.pack(fill="both", expand=True, padx=5, pady=5)
-        
-        ctk.CTkLabel(box, text="Inizia l'organizzazione", font=ctk.CTkFont(size=18, weight="bold")).pack(anchor="w", padx=30, pady=(30, 5))
-        ctk.CTkLabel(box, text="Seleziona la cartella principale che contiene i file da analizzare e organizzare.", text_color=ergo.MUTED).pack(anchor="w", padx=30)
-        
-        btn_open = ctk.CTkButton(box, text="📂 Seleziona Cartella", font=ctk.CTkFont(size=18, weight="bold"), height=60, width=280, corner_radius=12, command=self.open_source_folder)
-        btn_open.place(relx=0.5, rely=0.5, anchor="center")
+        self._page_header(page, "Riordina una cartella", "Scegli la cartella con i file in disordine: Datarium ti mostra come la sistemerebbe.")
+
+        box = ctk.CTkFrame(page, corner_radius=14)
+        box.pack(fill="both", expand=True)
+        ctk.CTkLabel(box, text="", image=ui_icons.icon("folder", 56, brand.ACCENT_TEXT)).place(relx=0.5, rely=0.42, y=-70, anchor="center")
+        ctk.CTkButton(box, text="Scegli cartella", font=ctk.CTkFont(size=15, weight="bold"), height=46, width=220,
+                      command=self.open_source_folder).place(relx=0.5, rely=0.42, anchor="center")
+        ctk.CTkLabel(box, text="Prima vedi l'anteprima. I file si spostano solo se confermi.",
+                     text_color=ergo.MUTED).place(relx=0.5, rely=0.42, y=44, anchor="center")
 
         # Tolleranza all'errore: l'ultima riorganizzazione si puo' sempre disfare da qui
-        self.btn_org_undo_home = ctk.CTkButton(box, text="↩ Annulla l'ultima organizzazione", fg_color="transparent", border_width=1,
-                                               text_color=("gray10", "gray90"), width=280, command=self.undo_last_organization)
-        self.org_undo_info = ctk.CTkLabel(box, text="", text_color=ergo.MUTED, font=ctk.CTkFont(size=12))
+        self.btn_org_undo_home = self._secondary(box, "Annulla l'ultimo riordino", self.undo_last_organization, icon="undo", width=220)
+        self.org_undo_info = ctk.CTkLabel(box, text="", text_color=ergo.MUTED, font=ctk.CTkFont(size=12), wraplength=560)
 
     def init_setup_page(self):
         page = ctk.CTkFrame(self.content_container, fg_color="transparent")
@@ -585,25 +569,25 @@ class DatariumApp(ctk.CTk):
         
         ctk.CTkLabel(login_box, text="DATARIUM", font=ctk.CTkFont(size=36, weight="bold")).pack(pady=(30, 0))
         ctk.CTkLabel(login_box, text=brand.FIRMA, font=ctk.CTkFont(size=13), text_color=ergo.MUTED).pack(pady=(0, 10))
-        ctk.CTkLabel(login_box, text="Completamento dell'installazione...", font=ctk.CTkFont(size=18), text_color=ergo.MUTED).pack()
+        ctk.CTkLabel(login_box, text="Ultimo passo", font=ctk.CTkFont(size=18), text_color=ergo.MUTED).pack()
         
         # Default = profilo GIA' installato (se c'e'), cosi' non si propone uno switch slim<->full
         # Dalla 1.4.3 si scarica solo il profilo Leggero (piu' preciso nei test e meta' peso);
         # chi ha gia' il Pesante completo non arriva qui, e uno incompleto lo completa.
         self.model_choice_var = ctk.StringVar(value=(self.ai.get_installed_quality() or "slim"))
-        ctk.CTkLabel(login_box, text="Verranno scaricati i modelli AI (circa 3 GB).", font=ctk.CTkFont(size=14)).pack(pady=10)
+        ctk.CTkLabel(login_box, text="Datarium scarica l'AI che guarda i tuoi file: circa 3 GB, una volta sola.", font=ctk.CTkFont(size=14)).pack(pady=10)
 
-        self.btn_start_setup = ctk.CTkButton(login_box, text="Inizia Download", command=lambda: threading.Thread(target=self.start_setup_flow, daemon=True).start())
+        self.btn_start_setup = ctk.CTkButton(login_box, text="Scarica e inizia", command=lambda: threading.Thread(target=self.start_setup_flow, daemon=True).start())
         self.btn_start_setup.pack(pady=10)
 
-        self.setup_status_lbl = ctk.CTkLabel(login_box, text="Clicca Inizia Download", font=ctk.CTkFont(size=14, weight="bold"))
+        self.setup_status_lbl = ctk.CTkLabel(login_box, text="", font=ctk.CTkFont(size=14, weight="bold"))
         self.setup_status_lbl.pack(pady=(10, 10))
         
         self.setup_progress = ctk.CTkProgressBar(login_box, width=450, height=15)
         self.setup_progress.pack(pady=10)
         self.setup_progress.set(0)
         
-        ctk.CTkLabel(login_box, text="L'operazione potrebbe richiedere alcuni minuti in base alla connessione.", font=ctk.CTkFont(size=12), text_color=ergo.MUTED).pack(pady=10)
+        ctk.CTkLabel(login_box, text="Poi lavora sul tuo computer, senza inviare i file in rete.", font=ctk.CTkFont(size=12), text_color=ergo.MUTED).pack(pady=10)
 
     def start_setup_flow(self):
         self.btn_start_setup.configure(state="disabled")
@@ -637,184 +621,118 @@ class DatariumApp(ctk.CTk):
     def init_home_page(self):
         page = ctk.CTkFrame(self.content_container, fg_color="transparent")
         self.pages["Home"] = page
+        ctk.CTkLabel(page, text="Cosa vuoi fare?", font=ctk.CTkFont(size=26, weight="bold")).pack(anchor="w", pady=(0, 14))
 
-        # Welcome Header Banner
-        header = ctk.CTkFrame(page, fg_color=brand.SURFACE, border_color=brand.BORDER, corner_radius=15, height=140)
-        header.pack(fill="x", pady=(0, 20))
-        header.pack_propagate(False)
+        # L'azione per cui si apre Datarium, in evidenza
+        hero = ctk.CTkFrame(page, corner_radius=14)
+        hero.pack(fill="x", pady=(0, 14))
+        ctk.CTkButton(hero, text="Scegli cartella", image=ui_icons.icon("folder", color=brand.ON_ACCENT), height=42, width=170,
+                      font=ctk.CTkFont(size=14, weight="bold"), command=self.open_source_folder).pack(side="right", padx=22, pady=26)
+        ctk.CTkLabel(hero, text="Mettere in ordine una cartella", font=ctk.CTkFont(size=18, weight="bold")).pack(anchor="w", padx=22, pady=(20, 2))
+        ctk.CTkLabel(hero, text="Datarium guarda foto, video e documenti, propone cartelle e nomi e te li mostra. "
+                                "Sposta i file solo quando confermi, e puoi annullare.",
+                     text_color=ergo.MUTED, justify="left", wraplength=360).pack(anchor="w", padx=22, pady=(0, 20))
 
-        ctk.CTkLabel(header, text="Benvenuto in Datarium", font=ctk.CTkFont(size=30, weight="bold")).pack(anchor="w", padx=30, pady=(25, 2))
-        ctk.CTkLabel(header, text="Il tuo assistente intelligente per l'organizzazione di file, immagini e video basato sull'AI.", font=ctk.CTkFont(size=13), text_color=ergo.MUTED).pack(anchor="w", padx=30)
+        grid = ctk.CTkFrame(page, fg_color="transparent")
+        grid.pack(fill="x")
+        grid.columnconfigure((0, 1), weight=1, uniform="home")
+        for k, (icon, title, text, target) in enumerate([
+                ("album", "Creare album", "Copie raggruppate per soggetto", "AutoTag"),
+                ("photos", "Tenere solo le foto migliori", "Trova raffiche e foto mosse", "Cull"),
+                ("people", "Ritrovare le persone", "I volti restano su questo computer", "People"),
+                ("copy", "Copiare una scheda o un disco", "Ogni file viene ricontrollato", "OffloadHome"),
+                ("sync", "Tenere uguali due dischi", "Vedi le differenze prima di copiare", "Sync"),
+                ("verify", "Controllare copie e doppioni", "Confronta file e cartelle", "HashHome")]):
+            card = self._home_card(grid, icon, title, text, target)
+            card.grid(row=k // 2, column=k % 2, sticky="ew", padx=(0, 6) if k % 2 == 0 else (6, 0), pady=(0, 12))
 
-        # Quick access grid or container
-        cards_container = ctk.CTkFrame(page, fg_color="transparent")
-        cards_container.pack(fill="both", expand=True)
+    def _home_card(self, parent, icon, title, text, target):
+        card = ctk.CTkFrame(parent, corner_radius=12)
+        card.columnconfigure(1, weight=1)
+        img = ctk.CTkLabel(card, text="", image=ui_icons.icon(icon, 24, brand.ACCENT_TEXT))
+        img.grid(row=0, column=0, rowspan=2, padx=(18, 8), pady=14)
+        btn = ctk.CTkButton(card, text=title, anchor="w", height=24, corner_radius=6, border_spacing=2, fg_color="transparent", hover=False,
+                            font=ctk.CTkFont(size=14, weight="bold"), command=lambda: self.show_page(target))
+        btn.grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=(12, 0))
+        sub = ctk.CTkLabel(card, text=text, text_color=ergo.MUTED, font=ctk.CTkFont(size=12), anchor="w", height=18)
+        sub.grid(row=1, column=1, sticky="ew", padx=(6, 10), pady=(0, 12))
 
-        # Let's configure columns for grid
-        cards_container.columnconfigure(0, weight=1)
-        cards_container.columnconfigure(1, weight=1)
-        cards_container.columnconfigure(2, weight=1)
-        cards_container.columnconfigure(3, weight=1)
-        
-        from PIL import Image
-        base_dir = _resource_dir()
-        folder_icon = ctk.CTkImage(light_image=Image.open(os.path.join(base_dir, "assets", "folder.png")), size=(64, 64))
-        key_icon = ctk.CTkImage(light_image=Image.open(os.path.join(base_dir, "assets", "key.png")), size=(64, 64))
-        tag_icon = ctk.CTkImage(light_image=Image.open(os.path.join(base_dir, "assets", "tag.png")), size=(64, 64))
-        flash_icon = ctk.CTkImage(light_image=Image.open(os.path.join(base_dir, "assets", "flash.png")), size=(64, 64))
-
-        # Card 1: Organizer
-        c1 = ctk.CTkFrame(cards_container, corner_radius=15, border_width=1, border_color=("gray85", "gray15"), height=340)
-        c1.grid(row=0, column=0, padx=10, pady=10, sticky="nsew")
-        c1.pack_propagate(False)
-
-        ctk.CTkLabel(c1, text="", image=folder_icon).pack(pady=(35, 10))
-        ctk.CTkLabel(c1, text="Organizer AI", font=ctk.CTkFont(size=18, weight="bold")).pack(pady=5)
-        ctk.CTkLabel(c1, text="Scansiona, ordina e rinomina i tuoi file e documenti in base al contenuto.", text_color=ergo.MUTED, font=ctk.CTkFont(size=12), wraplength=180, justify="center").pack(pady=(5, 15))
-        ctk.CTkButton(c1, text="Apri Organizer", font=ctk.CTkFont(weight="bold"), height=38, corner_radius=8, command=self.go_to_organizer).pack(side="bottom", pady=30, padx=20, fill="x")
-
-        # Card 3: Auto Tag
-        c3 = ctk.CTkFrame(cards_container, corner_radius=15, border_width=1, border_color=("gray85", "gray15"), height=340)
-        c3.grid(row=0, column=1, padx=10, pady=10, sticky="nsew")
-        c3.pack_propagate(False)
-
-        ctk.CTkLabel(c3, text="", image=tag_icon).pack(pady=(35, 10))
-        ctk.CTkLabel(c3, text="Auto Tag & Album", font=ctk.CTkFont(size=18, weight="bold")).pack(pady=5)
-        ctk.CTkLabel(c3, text="Raggruppa foto e video in album intelligenti generati dall'AI.", text_color=ergo.MUTED, font=ctk.CTkFont(size=12), wraplength=180, justify="center").pack(pady=(5, 15))
-        ctk.CTkButton(c3, text="Vai ad Album", font=ctk.CTkFont(weight="bold"), height=38, corner_radius=8, command=lambda: self.show_page("AutoTag")).pack(side="bottom", pady=30, padx=20, fill="x")
-
-        # Card 2: Hash Check
-        c2 = ctk.CTkFrame(cards_container, corner_radius=15, border_width=1, border_color=("gray85", "gray15"), height=340)
-        c2.grid(row=0, column=2, padx=10, pady=10, sticky="nsew")
-        c2.pack_propagate(False)
-
-        ctk.CTkLabel(c2, text="", image=key_icon).pack(pady=(35, 10))
-        ctk.CTkLabel(c2, text="Verifica Hash", font=ctk.CTkFont(size=18, weight="bold")).pack(pady=5)
-        ctk.CTkLabel(c2, text="Calcola l'hash dei file e confronta duplicati esatti byte-a-byte.", text_color=ergo.MUTED, font=ctk.CTkFont(size=12), wraplength=180, justify="center").pack(pady=(5, 15))
-        ctk.CTkButton(c2, text="Vai ad Hash", font=ctk.CTkFont(weight="bold"), height=38, corner_radius=8, command=lambda: self.show_page("HashHome")).pack(side="bottom", pady=30, padx=20, fill="x")
-
-        # Card 4: Offload & PDF
-        c4 = ctk.CTkFrame(cards_container, corner_radius=15, border_width=1, border_color=("gray85", "gray15"), height=340)
-        c4.grid(row=0, column=3, padx=10, pady=10, sticky="nsew")
-        c4.pack_propagate(False)
-
-        ctk.CTkLabel(c4, text="", image=flash_icon).pack(pady=(35, 10))
-        ctk.CTkLabel(c4, text="Offload", font=ctk.CTkFont(size=18, weight="bold")).pack(pady=5)
-        ctk.CTkLabel(c4, text="Copia sicura SSD multidisco con verifica checksum ed esportazione report.", text_color=ergo.MUTED, font=ctk.CTkFont(size=12), wraplength=180, justify="center").pack(pady=(5, 15))
-        ctk.CTkButton(c4, text="Vai ad Offload", font=ctk.CTkFont(weight="bold"), height=38, corner_radius=8, command=lambda: self.show_page("OffloadHome")).pack(side="bottom", pady=30, padx=20, fill="x")
-
+        def hover(_event=None):
+            x, y = card.winfo_pointerxy()
+            inside = (card.winfo_rootx() <= x < card.winfo_rootx() + card.winfo_width()
+                      and card.winfo_rooty() <= y < card.winfo_rooty() + card.winfo_height())
+            card.configure(fg_color=brand.SURFACE_RAISED if inside else brand.SURFACE,
+                           border_color=brand.BORDER_STRONG if inside else brand.BORDER)
+        for w in (card, img, btn, sub):
+            w.bind("<Enter>", hover, add="+")
+            w.bind("<Leave>", hover, add="+")
+        for w in (card, img, sub):           # il titolo e' gia' un pulsante, anche da tastiera
+            w.bind("<Button-1>", lambda e: btn.invoke(), add="+")
+        return card
 
     def init_options_page(self):
         page = ctk.CTkFrame(self.content_container, fg_color="transparent")
         self.pages["Options"] = page
+        self._page_header(page, "Riordina una cartella", "Le scelte consigliate sono già attive: di solito basta premere Analizza.")
 
-        # Riquadro che si adatta alla finestra: prima era alto 600px fissi e con la finestra
-        # alla dimensione minima i pulsanti Conferma/Annulla finivano fuori dallo schermo.
-        outer = ctk.CTkFrame(page, corner_radius=20, border_width=2, border_color=("gray80", "gray20"))
-        outer.pack(fill="both", expand=True, padx=30, pady=10)
-        btn_f = ctk.CTkFrame(outer, fg_color="transparent")
-        btn_f.pack(side="bottom", fill="x", padx=40, pady=(10, 24))
-        modal = ctk.CTkScrollableFrame(outer, fg_color="transparent")
-        modal.pack(fill="both", expand=True, padx=6, pady=(6, 0))
+        # Azioni sempre visibili, fuori dall'area che scorre
+        foot = ctk.CTkFrame(page, fg_color="transparent")
+        foot.pack(side="bottom", fill="x", pady=(10, 0))
+        self._secondary(foot, "Annulla", lambda: self.show_page("Home"), width=110, height=38).pack(side="left")
+        ctk.CTkButton(foot, text="Analizza e mostra anteprima", width=230, height=38, font=ctk.CTkFont(weight="bold"),
+                      command=self.go_to_preview).pack(side="right")
+        ctk.CTkLabel(foot, text="Nessun file si sposta finché non confermi.", text_color=ergo.MUTED,
+                     font=ctk.CTkFont(size=12)).pack(side="right", padx=12)
+        area = ctk.CTkScrollableFrame(page, fg_color="transparent", corner_radius=0)
+        area.pack(fill="both", expand=True)
 
-        ctk.CTkLabel(modal, text="Configurazione Archivio", font=ctk.CTkFont(size=24, weight="bold")).pack(pady=(30, 20))
-
-        # --- GRID FOR FOLDERS ---
-        grid_f = ctk.CTkFrame(modal, fg_color="transparent")
-        grid_f.pack(fill="x", padx=40, pady=5)
-        grid_f.columnconfigure(1, weight=1)
-
-        # Row 1: Cartella di destinazione (control_folder: e' dove vengono create le nuove cartelle;
-        # la cartella analizzata e' source_folder). La vecchia etichetta "Cartella di Controllo"
-        # con la descrizione "la cartella che l'AI scansionera'" era fuorviante.
-        ctk.CTkLabel(grid_f, text="Cartella di destinazione:", font=ctk.CTkFont(weight="bold")).grid(row=0, column=0, sticky="w", pady=(5, 0))
-        ctk.CTkLabel(grid_f, textvariable=self.control_folder, text_color=ergo.MUTED, font=ctk.CTkFont(size=12), wraplength=400, anchor="w", justify="left").grid(row=0, column=1, padx=20, pady=(5, 0), sticky="ew")
-        b_dest = ctk.CTkButton(grid_f, text="📂", width=40, command=self.open_dest_folder)
-        b_dest.grid(row=0, column=2, pady=(5, 0), sticky="e")
-        ergo.tooltip(b_dest, "Cambia la cartella di destinazione")
-        ctk.CTkLabel(grid_f, text="Dove verranno create le nuove cartelle (di solito la stessa cartella scelta). Prima di spostare qualunque file viene creato un backup ZIP e l'operazione si può annullare.", font=ctk.CTkFont(size=12, slant="italic"), text_color=ergo.INFO, wraplength=620, justify="left").grid(row=1, column=0, columnspan=3, sticky="w", padx=5, pady=(2, 5))
-
-        # Row 2: Posto Salvataggio ZIP
-        ctk.CTkLabel(grid_f, text="Posto di Salvataggio ZIP:", font=ctk.CTkFont(weight="bold")).grid(row=2, column=0, sticky="w", pady=(5, 0))
-        ctk.CTkLabel(grid_f, textvariable=self.backup_folder, text_color=ergo.MUTED, font=ctk.CTkFont(size=12), wraplength=400, anchor="w", justify="left").grid(row=2, column=1, padx=20, pady=(5, 0), sticky="ew")
-        b_zip = ctk.CTkButton(grid_f, text="📂", width=40, command=self.open_backup_folder)
-        b_zip.grid(row=2, column=2, pady=(5, 0), sticky="e")
-        ergo.tooltip(b_zip, "Cambia la cartella del backup ZIP")
-        ctk.CTkLabel(grid_f, text="La cartella in cui verrà salvato l'archivio ZIP di backup di sicurezza dei file originali.", font=ctk.CTkFont(size=12, slant="italic"), text_color=ergo.INFO).grid(row=3, column=0, columnspan=3, sticky="w", padx=5, pady=(2, 5))
-
-        # --- FILE TYPES ---
-        ctk.CTkLabel(modal, text="File da analizzare", font=ctk.CTkFont(weight="bold")).pack(pady=(20, 5))
-        self.filter_frame = ctk.CTkFrame(modal, fg_color="transparent")
-        self.filter_frame.pack(pady=10)
-        
-        self.no_files_lbl = ctk.CTkLabel(self.filter_frame, text="Seleziona una cartella per analizzare i tipi", text_color=ergo.MUTED)
+        # Cosa e dove. control_folder e' dove nascono le nuove cartelle, source_folder quella analizzata.
+        c = self._card(area, "Cartelle")
+        self._path_row(c, "Da riordinare", self.source_folder, self.open_source_folder).configure(state="readonly")
+        self._path_row(c, "Metti il risultato in", self.control_folder, self.open_dest_folder,
+                       hint="Di solito è la stessa cartella.").configure(state="readonly")
+        self.filter_frame = ctk.CTkFrame(c, fg_color="transparent")
+        self.filter_frame.pack(anchor="w", pady=(10, 0))
+        self.no_files_lbl = ctk.CTkLabel(self.filter_frame, text="Scegli una cartella per vedere che file contiene.", text_color=ergo.MUTED)
         self.no_files_lbl.pack()
 
-        # --- ADVANCED OPTIONS ---
-        ctk.CTkLabel(modal, text="Opzioni", font=ctk.CTkFont(weight="bold")).pack(pady=(10, 2))
-        
-        opts_container = ctk.CTkFrame(modal, fg_color="transparent")
-        opts_container.pack(pady=5)
-        
-        opts_row1 = ctk.CTkFrame(opts_container, fg_color="transparent")
-        opts_row1.pack(pady=3)
-        
-        self.check_ai = ctk.CTkCheckBox(opts_row1, text="Nomi e cartelle scelti dall'AI")
-        self.check_ai.pack(side="left", padx=8); self.check_ai.select()
+        c = self._card(area, "Come riordinare")
+        self.check_ai = ctk.CTkCheckBox(c, text="Nomi e cartelle scelti dall'AI")
+        self.check_ai.pack(anchor="w", pady=5); self.check_ai.select()
         ergo.tooltip(self.check_ai, "Se disattivato, i file vengono solo raccolti in Archivio (o smistati con le tue regole).")
-
-        self.check_dup = ctk.CTkCheckBox(opts_row1, text="Salta i doppioni esatti")
-        self.check_dup.pack(side="left", padx=8); self.check_dup.select()
+        self.check_keep_names_cb = ctk.CTkCheckBox(c, text="Mantieni i nomi originali già chiari", variable=self.organizer_keep_names)
+        self.check_keep_names_cb.pack(anchor="w", pady=5)
+        self.check_dup = ctk.CTkCheckBox(c, text="Salta i doppioni esatti")
+        self.check_dup.pack(anchor="w", pady=5); self.check_dup.select()
         ergo.tooltip(self.check_dup, "I file identici byte per byte vengono considerati una volta sola.")
-
-        self.check_identify_people_cb = ctk.CTkCheckBox(opts_row1, text="Identifica Persone", variable=self.organizer_identify_people,
+        self.check_identify_people_cb = ctk.CTkCheckBox(c, text="Riconosci le persone", variable=self.organizer_identify_people,
                                                         command=self._update_face_mode_visibility)
-        self.check_identify_people_cb.pack(side="left", padx=8)
-        ergo.tooltip(self.check_identify_people_cb,
-                     "Riconosce le persone nelle foto per usarne il nome nelle cartelle.\n"
-                     "I volti sono dati biometrici: vengono analizzati e salvati SOLO su questo computer,\n"
-                     "non vengono mai inviati in rete e puoi cancellarli in qualsiasi momento dalla pagina Persone.")
-
+        self.check_identify_people_cb.pack(anchor="w", pady=(5, 0))
+        ctk.CTkLabel(c, text="I volti sono dati biometrici: restano solo su questo computer e li cancelli quando vuoi da Persone.",
+                     text_color=ergo.MUTED, font=ctk.CTkFont(size=12), wraplength=540, justify="left").pack(anchor="w", padx=(32, 0))
         # Volti sconosciuti: chiedere subito interrompe l'analisi con un popup per ogni volto;
         # "Nomina dopo" li raccoglie e si nominano a gruppi nella pagina Persone.
-        self.face_mode_row = ctk.CTkFrame(opts_container, fg_color="transparent")
-        self.face_mode_row.pack(pady=3)
-        ctk.CTkLabel(self.face_mode_row, text="Volti sconosciuti:").pack(side="left", padx=(8, 8))
+        slot = ctk.CTkFrame(c, fg_color="transparent", height=1)
+        slot.pack(anchor="w", padx=(32, 0))
+        self.face_mode_row = ctk.CTkFrame(slot, fg_color="transparent")
+        ctk.CTkLabel(self.face_mode_row, text="Volti sconosciuti:").pack(side="left", padx=(0, 8))
         self.face_mode_seg = ctk.CTkSegmentedButton(self.face_mode_row, values=["Chiedi subito", "Nomina dopo"], variable=self.organizer_face_mode)
         self.face_mode_seg.pack(side="left")
-        ctk.CTkLabel(self.face_mode_row, text="«Nomina dopo» non interrompe l'analisi: li ritrovi in Persone.",
-                     text_color=ergo.MUTED, font=ctk.CTkFont(size=12)).pack(side="left", padx=8)
-        ctk.CTkLabel(opts_container, text="Identifica Persone è disattivato di default: i volti sono dati biometrici. "
-                                          "Se lo attivi restano solo su questo computer e li cancelli quando vuoi da Persone.",
-                     text_color=ergo.MUTED, font=ctk.CTkFont(size=12), wraplength=620, justify="left").pack(pady=(0, 3))
+        ctk.CTkLabel(self.face_mode_row, text="«Nomina dopo» non interrompe l'analisi.", text_color=ergo.MUTED,
+                     font=ctk.CTkFont(size=12)).pack(side="left", padx=8)
         self._update_face_mode_visibility()
-        
-        opts_row2 = ctk.CTkFrame(opts_container, fg_color="transparent")
-        opts_row2.pack(pady=3)
-        
-        self.check_sidecars_cb = ctk.CTkCheckBox(opts_row2, text="Leggi Trascrizioni Vocius", variable=self.scan_sidecars_var)
-        self.check_sidecars_cb.pack(side="left", padx=8)
-        
-        self.check_rules_cb = ctk.CTkCheckBox(opts_row2, text="Usa Regole Smistamento", variable=self.use_custom_rules_var)
-        self.check_rules_cb.pack(side="left", padx=8)
-        
-        self.check_proxies_cb = ctk.CTkCheckBox(opts_row2, text="Genera Video Proxy", variable=self.proxy_gen_var)
-        self.check_proxies_cb.pack(side="left", padx=8)
 
-        opts_row3 = ctk.CTkFrame(opts_container, fg_color="transparent")
-        opts_row3.pack(pady=3)
-        self.check_keep_names_cb = ctk.CTkCheckBox(opts_row3, text="Mantieni i nomi originali già descrittivi", variable=self.organizer_keep_names)
-        self.check_keep_names_cb.pack(side="left", padx=8)
-        self.check_org_xmp_cb = ctk.CTkCheckBox(opts_row3, text="Parole chiave .xmp per i RAW (Lightroom/Bridge)", variable=self.organizer_write_xmp)
-        self.check_org_xmp_cb.pack(side="left", padx=8)
+        c, _ = self._disclosure(area, "Altre opzioni")
+        self._path_row(c, "Backup ZIP in", self.backup_folder, self.open_backup_folder,
+                       hint="Una copia di sicurezza dei file, creata prima di spostarli.").configure(state="readonly")
+        self.check_rules_cb = ctk.CTkCheckBox(c, text="Usa le mie regole (si creano nelle Impostazioni)", variable=self.use_custom_rules_var)
+        self.check_sidecars_cb = ctk.CTkCheckBox(c, text="Leggi le trascrizioni di Vocius", variable=self.scan_sidecars_var)
+        self.check_proxies_cb = ctk.CTkCheckBox(c, text="Crea copie leggere dei video (proxy) per il montaggio", variable=self.proxy_gen_var)
+        self.check_org_xmp_cb = ctk.CTkCheckBox(c, text="Scrivi parole chiave .xmp accanto ai RAW (Lightroom, Bridge)", variable=self.organizer_write_xmp)
+        for cb in (self.check_rules_cb, self.check_sidecars_cb, self.check_proxies_cb, self.check_org_xmp_cb):
+            cb.pack(anchor="w", pady=5)
         ergo.tooltip(self.check_org_xmp_cb, "Accanto a ogni foto RAW crea un file .xmp con cartella e persone come parole chiave.\n"
                                             "Il RAW non viene modificato e un .xmp già esistente non viene mai sovrascritto.")
-
-        # --- FOOTER (sempre visibile, fuori dall'area che scorre) ---
-        ctk.CTkButton(btn_f, text="Annulla", fg_color="transparent", text_color=("gray10", "gray90"), border_width=2, width=120, command=lambda: self.show_page("Home")).pack(side="left")
-        ctk.CTkButton(btn_f, text="Analizza e mostra anteprima", width=220, command=self.go_to_preview).pack(side="right")
-        ctk.CTkLabel(btn_f, text="Nessun file viene spostato finché non confermi l'anteprima.", text_color=ergo.MUTED,
-                     font=ctk.CTkFont(size=12)).pack(side="right", padx=12)
 
     def auto_detect_file_types(self, folder):
         for widget in self.filter_frame.winfo_children():
@@ -852,45 +770,54 @@ class DatariumApp(ctk.CTk):
                 var = ctk.BooleanVar(value=True)
                 self.doc_filters[ctype] = var
                 chk = ctk.CTkCheckBox(row_f, text=f"{ctype} ({count})", variable=var)
-                chk.pack(side="left", padx=10)
+                chk.pack(side="left", padx=(0, 16))
 
     def init_preview_page(self):
         page = ctk.CTkFrame(self.content_container, fg_color="transparent")
         self.pages["Preview"] = page
 
-        self.preview_title = ctk.CTkLabel(page, text="Anteprima Organizzazione", font=ctk.CTkFont(size=22, weight="bold"))
-        self.preview_title.pack(anchor="w", pady=(0, 10))
-        
-        # Table Header
-        header_f = ctk.CTkFrame(page, fg_color="transparent")
-        header_f.pack(fill="x", padx=10)
-        ctk.CTkLabel(header_f, text="Struttura Cartelle / File", font=ctk.CTkFont(size=12, weight="bold"), text_color=ergo.MUTED).pack(side="left")
-        ctk.CTkLabel(header_f, text="Includi", font=ctk.CTkFont(size=12, weight="bold"), text_color=ergo.MUTED).pack(side="right", padx=10)
-
-        self.scroll_frame = ctk.CTkScrollableFrame(page, fg_color=("gray95", "gray10"))
-        self.scroll_frame.pack(fill="both", expand=True, pady=(5, 10))
+        # Testata: cosa si sta riordinando, e le azioni
+        head = ctk.CTkFrame(page, fg_color="transparent")
+        head.pack(fill="x", pady=(0, 12))
+        self.btn_apply_org = ctk.CTkButton(head, text="Riordina", width=150, height=36, font=ctk.CTkFont(weight="bold"),
+                                           state="disabled", command=self.execute_organization)
+        self.btn_apply_org.pack(side="right")
+        ergo.tooltip(self.btn_apply_org, "Sposta i file scelti nelle cartelle mostrate. Prima viene creato un backup ZIP;\n"
+                                         "dopo puoi comunque annullare con «Annulla riordino».")
+        self.btn_constellation = ctk.CTkButton(head, text="Vista costellazione", width=140, height=36, fg_color="transparent", border_width=1,
+                                               state="disabled", command=self.open_constellation)
+        self.btn_constellation.pack(side="right", padx=8)
+        ergo.tooltip(self.btn_constellation, "Apre nel browser l'anteprima animata delle cartelle, con la ricerca fra i file.\n"
+                                             "Niente si sposta finché non confermi.")
+        ctk.CTkButton(head, text="Indietro", fg_color="transparent", border_width=1, width=90, height=36,
+                      command=self.cancel_organization).pack(side="right")
+        titles = ctk.CTkFrame(head, fg_color="transparent")
+        titles.pack(side="left", fill="x", expand=True)
+        self.preview_title = ctk.CTkLabel(titles, text="Anteprima", font=ctk.CTkFont(size=22, weight="bold"), anchor="w")
+        self.preview_title.pack(anchor="w")
+        self.preview_sub = ctk.CTkLabel(titles, text="", text_color=ergo.MUTED, font=ctk.CTkFont(size=12), anchor="w", height=18)
+        self.preview_sub.pack(anchor="w")
 
         footer = ctk.CTkFrame(page, fg_color="transparent")
-        footer.pack(fill="x", side="bottom", pady=10)
-        
-        self.progress_bar = ctk.CTkProgressBar(footer, height=12)
-        self.progress_bar.pack(fill="x", pady=(0, 5)); self.progress_bar.set(0)
-        self.status_lbl = ctk.CTkLabel(footer, text="In attesa di avvio...", font=ctk.CTkFont(size=12, weight="bold"))
+        footer.pack(fill="x", side="bottom", pady=(10, 0))
+        self.progress_bar = ctk.CTkProgressBar(footer, height=6)
+        self.progress_bar.pack(fill="x", pady=(0, 6)); self.progress_bar.set(0)
+        self.status_lbl = ctk.CTkLabel(footer, text="In attesa di avvio...", font=ctk.CTkFont(size=12), text_color=ergo.MUTED)
         self.status_lbl.pack(side="left")
+        self.btn_org_undo = ctk.CTkButton(footer, text="Annulla riordino", fg_color="transparent", border_width=1,
+                                          width=190, command=self.undo_last_organization)
 
-        self.btn_apply_org = ctk.CTkButton(footer, text="Applica organizzazione", width=180, font=ctk.CTkFont(weight="bold"), command=self.execute_organization)
-        self.btn_apply_org.pack(side="right")
-        ergo.tooltip(self.btn_apply_org, "Sposta i file spuntati nelle cartelle mostrate. Prima viene creato un backup ZIP;\n"
-                                         "dopo potrai comunque annullare con «Annulla l'ultima organizzazione».")
-        ctk.CTkButton(footer, text="Indietro", fg_color="transparent", border_width=1, width=100, command=self.cancel_organization).pack(side="right", padx=10)
-        self.btn_org_undo = ctk.CTkButton(footer, text="↩ Annulla organizzazione", fg_color="transparent", border_width=1,
-                                          text_color=("gray10", "gray90"), width=190, command=self.undo_last_organization)
+        self.gallery = preview_gallery.PreviewGallery(
+            page, thumb_fn=lambda p: constellation.make_thumb(p, self.ai._extract_video_frame, preview_gallery.THUMB),
+            on_change=self._update_preview_counts)
+        self.gallery.pack(fill="both", expand=True)
+        self._set_apply_enabled(False)
 
     def init_settings_page(self):
-        page = ctk.CTkScrollableFrame(self.content_container, fg_color="transparent", label_text="", border_width=0)
+        page = ctk.CTkScrollableFrame(self.content_container, fg_color="transparent", label_text="", border_width=0, corner_radius=0)
         self.pages["Settings"] = page
 
-        ctk.CTkLabel(page, text="Impostazioni", font=ctk.CTkFont(size=30, weight="bold")).pack(anchor="w", pady=(0, 20))
+        ctk.CTkLabel(page, text="Impostazioni", font=ctk.CTkFont(size=22, weight="bold")).pack(anchor="w", pady=(0, 20))
 
         # Accessibilita' / ergonomia
         acc_box = ctk.CTkFrame(page, corner_radius=10)
@@ -912,13 +839,13 @@ class DatariumApp(ctk.CTk):
             text=(f"Scorciatoie: {mod}+ + / {mod}+ - per ingrandire o ridurre, {mod}+0 per tornare al 100%. "
                   "Tutti i comandi sono raggiungibili con Tab e attivabili con Spazio o Invio. "
                   "Premi F1 per la guida completa."),
-            text_color=ergo.MUTED, wraplength=640, justify="left"
+            text_color=ergo.MUTED, wraplength=520, justify="left"
         ).pack(anchor="w", padx=20, pady=(0, 15))
 
         # Configurazione FFMPEG Box
         ff_box = ctk.CTkFrame(page, corner_radius=10)
         ff_box.pack(fill="x", padx=10, pady=5)
-        ctk.CTkLabel(ff_box, text="FFMPEG (proxy e analisi video) — incluso in Datarium, nessuna installazione necessaria", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=20, pady=(15, 5))
+        ctk.CTkLabel(ff_box, text="Video", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=20, pady=(15, 5))
         
         ff_row = ctk.CTkFrame(ff_box, fg_color="transparent")
         ff_row.pack(fill="x", padx=20, pady=5)
@@ -928,10 +855,10 @@ class DatariumApp(ctk.CTk):
             self.ffmpeg_path_entry.insert(0, self.ffmpeg_path)
         self.ffmpeg_path_entry.pack(side="left", padx=(0, 10), fill="x", expand=True)
         
-        btn_pick_ff = ctk.CTkButton(ff_row, text="📂 Sfoglia", width=100, command=self.pick_ffmpeg_path)
+        btn_pick_ff = self._secondary(ff_row, "Sfoglia", self.pick_ffmpeg_path, icon="folder", height=28)
         btn_pick_ff.pack(side="left", padx=5)
         
-        btn_test_ff = ctk.CTkButton(ff_row, text="⚡ Verifica", width=100, command=self.test_ffmpeg_path)
+        btn_test_ff = self._secondary(ff_row, "Verifica", self.test_ffmpeg_path, height=28)
         btn_test_ff.pack(side="left", padx=5)
         
         self.ffmpeg_status_lbl = ctk.CTkLabel(ff_box, text="Stato FFMPEG: In attesa di verifica", font=ctk.CTkFont(size=12), text_color=ergo.MUTED)
@@ -943,7 +870,7 @@ class DatariumApp(ctk.CTk):
         proxy_settings_row = ctk.CTkFrame(ff_box, fg_color="transparent")
         proxy_settings_row.pack(fill="x", padx=20, pady=(5, 15))
         
-        ctk.CTkLabel(proxy_settings_row, text="Risoluzione Proxy:", font=ctk.CTkFont(weight="bold")).pack(side="left", padx=(0, 10))
+        ctk.CTkLabel(proxy_settings_row, text="Copie leggere (proxy):", font=ctk.CTkFont(weight="bold")).pack(side="left", padx=(0, 10))
         self.proxy_resolution_menu = ctk.CTkOptionMenu(
             proxy_settings_row, 
             values=list(self.ai.PROXY_RESOLUTIONS.keys()),
@@ -952,7 +879,7 @@ class DatariumApp(ctk.CTk):
         )
         self.proxy_resolution_menu.pack(side="left", padx=(0, 30))
         
-        ctk.CTkLabel(proxy_settings_row, text="Formato Proxy:", font=ctk.CTkFont(weight="bold")).pack(side="left", padx=(0, 10))
+        ctk.CTkLabel(proxy_settings_row, text="Formato:", font=ctk.CTkFont(weight="bold")).pack(side="left", padx=(0, 10))
         self.proxy_format_menu = ctk.CTkOptionMenu(
             proxy_settings_row, 
             values=list(self.ai.PROXY_FORMATS),
@@ -964,35 +891,36 @@ class DatariumApp(ctk.CTk):
         # Custom Rules Box
         rules_box = ctk.CTkFrame(page, corner_radius=10)
         rules_box.pack(fill="x", padx=10, pady=5)
-        ctk.CTkLabel(rules_box, text="Regole di Smistamento Personalizzate", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=20, pady=(15, 5))
+        ctk.CTkLabel(rules_box, text="Le tue regole", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=20, pady=(15, 5))
         
         form_row = ctk.CTkFrame(rules_box, fg_color="transparent")
         form_row.pack(fill="x", padx=20, pady=5)
         
         ctk.CTkLabel(form_row, text="Tipo:").pack(side="left", padx=5)
-        self.rule_type_menu = ctk.CTkOptionMenu(form_row, values=["Estensione", "Nome contiene", "Dimensione > (MB)", "Dimensione < (MB)"], width=150)
+        btn_add_rule = self._secondary(form_row, "Aggiungi", self.add_custom_rule, icon="plus", height=28)
+        btn_add_rule.pack(side="right", padx=(8, 0))
+        self.rule_type_menu = ctk.CTkOptionMenu(form_row, values=["Estensione", "Nome contiene", "Dimensione > (MB)", "Dimensione < (MB)"], width=140)
         self.rule_type_menu.pack(side="left", padx=5)
         
         ctk.CTkLabel(form_row, text="Valore:").pack(side="left", padx=5)
-        self.rule_value_entry = ctk.CTkEntry(form_row, width=150, placeholder_text="es. jpg,vacanza,10")
-        self.rule_value_entry.pack(side="left", padx=5)
+        self.rule_value_entry = ctk.CTkEntry(form_row, width=70, placeholder_text="es. jpg,vacanza,10")
+        self.rule_value_entry.pack(side="left", padx=5, fill="x", expand=True)
         
         ctk.CTkLabel(form_row, text="Cartella:").pack(side="left", padx=5)
-        self.rule_folder_entry = ctk.CTkEntry(form_row, width=150, placeholder_text="es. Foto/JPG")
-        self.rule_folder_entry.pack(side="left", padx=5)
+        self.rule_folder_entry = ctk.CTkEntry(form_row, width=70, placeholder_text="es. Foto/JPG")
+        self.rule_folder_entry.pack(side="left", padx=5, fill="x", expand=True)
         
-        btn_add_rule = ctk.CTkButton(form_row, text="➕ Aggiungi", width=90, command=self.add_custom_rule)
-        btn_add_rule.pack(side="left", padx=10)
         
-        self.rules_list_frame = ctk.CTkScrollableFrame(rules_box, height=150, fg_color=("gray90", "gray15"), label_text="Regole Attive")
+        self.rules_list_frame = ctk.CTkScrollableFrame(rules_box, height=90, fg_color=brand.SURFACE_RAISED)
+        self.rules_list_frame._scrollbar.configure(height=0)   # senza, la barra impone 200px di altezza
         self.rules_list_frame.pack(fill="x", padx=20, pady=(5, 15))
         self.render_rules_list()
 
         # Hardware status
         hw_box = ctk.CTkFrame(page, corner_radius=10)
         hw_box.pack(fill="x", padx=10, pady=5)
-        ctk.CTkLabel(hw_box, text="Status Hardware", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=20, pady=(15, 5))
-        self.hw_info_lbl = ctk.CTkLabel(hw_box, text=f"Rilevato: {self.ai.hardware_info}", text_color=ergo.INFO)
+        ctk.CTkLabel(hw_box, text="Questo computer", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=20, pady=(15, 5))
+        self.hw_info_lbl = ctk.CTkLabel(hw_box, text=f"{self.ai.hardware_info}", text_color=ergo.MUTED)
         self.hw_info_lbl.pack(anchor="w", padx=20, pady=(0, 15))
 
         # License
@@ -1001,11 +929,11 @@ class DatariumApp(ctk.CTk):
         ctk.CTkLabel(lic_box, text="Licenza", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=20, pady=(15, 5))
         
         hwid_entry = ctk.CTkEntry(lic_box, width=450)
-        hwid_entry.insert(0, f"HWID: {self.license.get_hwid()}")
+        hwid_entry.insert(0, f"Codice computer (HWID): {self.license.get_hwid()}")
         hwid_entry.configure(state="readonly")
         hwid_entry.pack(anchor="w", padx=20)
         
-        btn_file = ctk.CTkButton(lic_box, text="📁 Carica File Licenza (.datarium)", command=self.load_license_file)
+        btn_file = self._secondary(lic_box, "Carica licenza (.datarium)", self.load_license_file, icon="file", width=210)
         btn_file.pack(anchor="w", padx=20, pady=10)
 
         self.lic_status_lbl = ctk.CTkLabel(lic_box, text=f"Stato: {self.license_status}", text_color=ergo.SUCCESS if self.is_licensed else ergo.ERROR)
@@ -1014,9 +942,9 @@ class DatariumApp(ctk.CTk):
         # Updates
         upd_box = ctk.CTkFrame(page, corner_radius=10)
         upd_box.pack(fill="x", padx=10, pady=5)
-        ctk.CTkLabel(upd_box, text="Aggiornamenti Software", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=20, pady=(15, 5))
+        ctk.CTkLabel(upd_box, text="Aggiornamenti", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=20, pady=(15, 5))
         ctk.CTkLabel(upd_box, text=f"Versione corrente: v{APP_VERSION}", text_color=ergo.MUTED).pack(anchor="w", padx=20)
-        self.btn_check_upd = ctk.CTkButton(upd_box, text="Verifica Aggiornamenti", command=self.check_software_updates)
+        self.btn_check_upd = self._secondary(upd_box, "Cerca aggiornamenti", self.check_software_updates, width=180)
         self.btn_check_upd.pack(anchor="w", padx=20, pady=(10, 5))
 
         self.upd_progress = ctk.CTkProgressBar(upd_box)
@@ -1041,14 +969,14 @@ class DatariumApp(ctk.CTk):
         self.bench_source_entry = ctk.CTkEntry(bench_row, width=300, placeholder_text="Cartella sorgente (es. su HDD)")
         self.bench_source_entry.pack(side="left", padx=(0, 10))
         ctk.CTkButton(bench_row, text="Scegli", width=80, fg_color="transparent", border_width=1,
-                      text_color=("gray10", "gray90"), command=self.pick_bench_source).pack(side="left")
+                      text_color=brand.TEXT, command=self.pick_bench_source).pack(side="left")
 
         bench_row2 = ctk.CTkFrame(bench_box, fg_color="transparent")
         bench_row2.pack(fill="x", padx=20, pady=(0, 10))
         self.bench_dest_entry = ctk.CTkEntry(bench_row2, width=300, placeholder_text="Cartella destinazione (es. su SSD)")
         self.bench_dest_entry.pack(side="left", padx=(0, 10))
         ctk.CTkButton(bench_row2, text="Scegli", width=80, fg_color="transparent", border_width=1,
-                      text_color=("gray10", "gray90"), command=self.pick_bench_dest).pack(side="left")
+                      text_color=brand.TEXT, command=self.pick_bench_dest).pack(side="left")
 
         bench_row3 = ctk.CTkFrame(bench_box, fg_color="transparent")
         bench_row3.pack(fill="x", padx=20, pady=(0, 5))
@@ -1056,7 +984,7 @@ class DatariumApp(ctk.CTk):
         self.bench_size_entry = ctk.CTkEntry(bench_row3, width=70)
         self.bench_size_entry.insert(0, "20")
         self.bench_size_entry.pack(side="left", padx=(0, 20))
-        self.btn_run_bench = ctk.CTkButton(bench_row3, text="Avvia test", command=self.run_disk_benchmark)
+        self.btn_run_bench = self._secondary(bench_row3, "Avvia test", self.run_disk_benchmark, height=28)
         self.btn_run_bench.pack(side="left")
 
         self.bench_progress = ctk.CTkProgressBar(bench_box)
@@ -1091,6 +1019,11 @@ class DatariumApp(ctk.CTk):
             uninstall_box, text="Disinstalla Datarium completamente...",
             fg_color=brand.DANGER, hover_color=brand.DANGER_HOVER, text_color="#ffffff", command=self.full_uninstall
         ).pack(anchor="w", padx=20, pady=(0, 15))
+
+        # La licenza per prima: chi non l'ha ancora attivata viene portato qui.
+        for box in (lic_box, acc_box, rules_box, ff_box, upd_box, bench_box, hw_box, uninstall_box):
+            box.pack_forget()
+            box.pack(fill="x", padx=(0, 10), pady=(0, 12))
 
     def _bench_canvas_bg(self):
         mode = 0 if ctk.get_appearance_mode() == "Light" else 1
@@ -1219,7 +1152,7 @@ class DatariumApp(ctk.CTk):
             except Exception as e:
                 self.after(0, lambda err=str(e): self.bench_result_lbl.configure(text=f"Errore durante il test: {err}", text_color=ergo.ERROR))
             finally:
-                self.after(0, lambda: self.btn_run_bench.configure(state="normal", text="🧪 Avvia Test"))
+                self.after(0, lambda: self.btn_run_bench.configure(state="normal", text="Avvia test"))
                 self.after(0, lambda: self.bench_progress.set(1))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -1330,7 +1263,7 @@ class DatariumApp(ctk.CTk):
             # Qui siamo GIA' nelle Impostazioni: il generico "configuralo nelle Impostazioni"
             # diventa l'azione concreta da fare in questa schermata.
             msg = msg.replace("Configuralo nelle Impostazioni.", "Usa «Sfoglia» per indicare ffmpeg, poi «Verifica».")
-            self.ffmpeg_status_lbl.configure(text=f"❌ Errore FFMPEG: {msg}", text_color=ergo.ERROR)
+            self.ffmpeg_status_lbl.configure(text=f"Errore FFMPEG: {msg}", text_color=ergo.ERROR)
             if not silent:
                 ergo.toast(self, "FFMPEG non trovato: vedi il messaggio sotto il campo", kind="error", duration_ms=3500)
 
@@ -1339,17 +1272,17 @@ class DatariumApp(ctk.CTk):
             w.destroy()
             
         if not self.custom_rules:
-            ctk.CTkLabel(self.rules_list_frame, text="Nessuna regola definita. I file useranno la catalogazione AI.", text_color=ergo.MUTED, font=ctk.CTkFont(size=12, slant="italic")).pack(pady=10)
+            ctk.CTkLabel(self.rules_list_frame, text="Nessuna regola: decide l'AI.", text_color=ergo.MUTED, font=ctk.CTkFont(size=12, slant="italic")).pack(pady=10)
             return
             
         for idx, rule in enumerate(self.custom_rules):
             row = ctk.CTkFrame(self.rules_list_frame, fg_color="transparent")
             row.pack(fill="x", pady=2)
             
-            rule_text = f"SE {rule['type']} è '{rule['value']}' ➜ SPOSTA IN '{rule['folder']}'"
+            rule_text = f"{rule['type']}: {rule['value']}  →  {rule['folder']}"
             ctk.CTkLabel(row, text=rule_text, font=ctk.CTkFont(size=12), anchor="w").pack(side="left", padx=10, fill="x", expand=True)
             
-            btn_del = ctk.CTkButton(row, text="❌", width=30, height=22, fg_color="transparent", text_color=ergo.ERROR, font=ctk.CTkFont(size=12, weight="bold"), command=lambda i=idx: self.delete_custom_rule(i))
+            btn_del = ctk.CTkButton(row, text="", image=ui_icons.icon("close", 14), width=30, height=24, fg_color="transparent", hover_color=brand.BORDER, command=lambda i=idx: self.delete_custom_rule(i))
             btn_del.pack(side="right", padx=10)
             
     def add_custom_rule(self):
@@ -1689,7 +1622,9 @@ class DatariumApp(ctk.CTk):
         active_key = self._NAV_PAGE_MAP.get(page_name)
         for key, btn in self._nav_buttons.items():
             try:
-                btn.configure(**(self.NAV_ACTIVE if key == active_key else self.NAV_INACTIVE))
+                on = key == active_key
+                btn.configure(image=ui_icons.icon(self._nav_icons[key], color=brand.ACCENT_TEXT if on else brand.TEXT),
+                              **(self.NAV_ACTIVE if on else self.NAV_INACTIVE))
             except Exception:
                 pass
 
@@ -1701,8 +1636,9 @@ class DatariumApp(ctk.CTk):
 
     # --- ERGONOMIA: tastiera, zoom, guida, chiusura sicura ---
     UI_SCALE_MIN, UI_SCALE_MAX, UI_SCALE_STEP = 0.8, 1.6, 0.1
-    NAV_SHORTCUTS = [("1", "Home"), ("2", "Organizer"), ("3", "Auto Tag"), ("4", "Hash Check"),
-                     ("5", "Offload"), ("6", "Sincronizza Dischi"), ("7", "Selezione Foto"), ("8", "Persone")]
+    # stesso ordine del menu laterale
+    NAV_SHORTCUTS = [("1", "Home"), ("2", "Riordina cartella"), ("3", "Crea album"), ("4", "Scegli le foto"),
+                     ("5", "Persone"), ("6", "Copia sicura"), ("7", "Sincronizza dischi"), ("8", "Verifica file")]
 
     @staticmethod
     def _shortcut_mod_label():
@@ -1711,9 +1647,9 @@ class DatariumApp(ctk.CTk):
     def setup_keyboard_shortcuts(self):
         mod = "Command" if platform.system() == "Darwin" else "Control"
         targets = {"1": lambda: self.show_page("Home"), "2": self.go_to_organizer,
-                   "3": lambda: self.show_page("AutoTag"), "4": lambda: self.show_page("HashHome"),
-                   "5": lambda: self.show_page("OffloadHome"), "6": lambda: self.show_page("Sync"),
-                   "7": lambda: self.show_page("Cull"), "8": lambda: self.show_page("People")}
+                   "3": lambda: self.show_page("AutoTag"), "4": lambda: self.show_page("Cull"),
+                   "5": lambda: self.show_page("People"), "6": lambda: self.show_page("OffloadHome"),
+                   "7": lambda: self.show_page("Sync"), "8": lambda: self.show_page("HashHome")}
 
         def nav(action):
             # stessa regola dei pulsanti della sidebar: niente cambio pagina a lavoro in corso
@@ -1808,6 +1744,12 @@ class DatariumApp(ctk.CTk):
             return
             
         self.show_page("Preview")
+        folder_name = os.path.basename(os.path.normpath(self.source_folder.get()))
+        self.preview_title.configure(text=folder_name if len(folder_name) <= 32 else folder_name[:31] + "…")
+        self.preview_sub.configure(text="Analisi in corso")
+        self.gallery.busy("Sto guardando i tuoi file", "Puoi continuare a usare il computer. Nessun file viene spostato finché non premi Riordina.")
+        self.last_groups = {}  # l'analisi precedente non vale piu': niente Applica finche' non finisce
+        self._set_apply_enabled(False)
         self.is_scanning = True
         self.set_sidebar_state("disabled")
         self.stop_ai = False
@@ -1821,11 +1763,13 @@ class DatariumApp(ctk.CTk):
 
     # --- BG AI PROCESS ---
     def update_status(self, text):
+        self._last_status_text = text
         if self.status_lbl.winfo_exists():
             self.after(0, lambda: self.status_lbl.configure(text=text))
 
     def set_progress(self, val):
         import time
+        self._last_progress = val
         if self.progress_bar.winfo_exists():
             pct = int(val * 100)
             self.after(0, lambda: self.progress_bar.set(val))
@@ -1846,7 +1790,6 @@ class DatariumApp(ctk.CTk):
     def process_files_bg(self):
         import time
         try:
-            for w in self.scroll_frame.winfo_children(): w.destroy()
             src = self.source_folder.get()
             if not src: return
 
@@ -1923,12 +1866,12 @@ class DatariumApp(ctk.CTk):
                 if self._code_projects:
                     self.update_status(f"ℹ️ La cartella contiene solo progetti di codice ({len(self._code_projects)}): lasciati intatti, niente da riordinare.")
                 else:
-                    self.update_status("❌ Nessun file compatibile trovato nella cartella.")
+                    self.update_status("Nessun file compatibile trovato nella cartella.")
                 self.set_progress(1.0)
                 return
 
             # 1. ANALISI TESTI IN PARALLELO
-            self.update_status("⚡ Analisi rapida documenti...")
+            self.update_status("Analisi rapida documenti...")
             import concurrent.futures
             with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
                 # Image e Video vengono analizzati dopo (fase 3), quando il modello vision e'
@@ -1944,22 +1887,28 @@ class DatariumApp(ctk.CTk):
             if self.check_ai.get():
                 vision_needed = [it for it in valid_items if it['type'] in ("Image", "Video")]
                 if not self.is_ai_loaded or (vision_needed and not self.ai.is_vision):
-                    self.update_status("🧠 Caricamento Modello AI...")
+                    self.update_status("Preparo l'AI…")
                     success, err = self.ai.download_model_if_needed(vision_mode=bool(vision_needed), progress_callback=self.update_status)
                     if success:
                         self.is_ai_loaded = True
 
+            # Live Photo dell'iPhone: il breve .MOV gemello non si analizza, seguira' la sua foto
+            if self.check_ai.get():
+                folder_tidy.pair_live_photos(valid_items)
+
             # 3. ANALISI VISIONE SEQUENZIALE (Per non saturare la RAM)
-            vision_needed = [it for it in valid_items if it['type'] in ("Image", "Video")]
+            vision_needed = [it for it in valid_items if it['type'] in ("Image", "Video") and not it.get('_live_of')]
             for idx, item in enumerate(vision_needed):
                 if self.stop_ai: return
-                self.update_status(f"👁️ Visione {idx+1}/{len(vision_needed)}: {item['old']}")
+                self.update_status(f"Guardo {idx+1} di {len(vision_needed)}: {item['old']}")
+                if item['type'] == "Image":
+                    self.after(0, lambda p=item['path']: self.gallery.set_current(p))
                 item['context'] = self.ai.extract_context(item['path'], self.scan_sidecars_var.get())
 
                 # Se la checkbox "Identifica persone nelle foto" è attiva, esegui il riconoscimento facciale con memoria
                 # (solo sulle immagini: il rilevamento volti lavora su un file immagine, un video non è leggibile da cv2.imread)
                 if self.organizer_identify_people.get() and item['type'] == "Image":
-                    self.update_status(f"👤 Analisi volti: {item['old']}")
+                    self.update_status(f"Analisi volti: {item['old']}")
                     try:
                         faces, cv_img = self.face_mem.detect_faces(item['path'])
                         if faces:
@@ -2012,7 +1961,7 @@ class DatariumApp(ctk.CTk):
 
             # 4. TAXONOMY & SMART RENAME (Solo se AI attiva)
             if self.check_ai.get():
-                self.update_status("🧠 Brainstorming Tassonomia Globale...")
+                self.update_status("Scelgo le cartelle…")
                 all_contexts = [it.get('context', '') for it in valid_items]
                 taxonomy = self.ai.identify_global_themes(all_contexts)
                 self.ai.keep_descriptive_names = self.organizer_keep_names.get()
@@ -2021,9 +1970,16 @@ class DatariumApp(ctk.CTk):
                 series_folder = {}
 
                 groups = {}
-                for idx, item in enumerate(valid_items):
+                for item in valid_items:
+                    if item.get('_live_of'):
+                        # la descrizione della foto serve anche alla ricerca nella Vista costellazione
+                        item['context'] = item['_live_of'].get('context', '')
+                        item['new'] = f"{item['type']}/{item['old']}"  # definitivo in folder_tidy.tidy
+                        groups.setdefault(item['type'], []).append(item)
+                to_name = [it for it in valid_items if not it.get('_live_of')]
+                for idx, item in enumerate(to_name):
                     if self.stop_ai: return
-                    self.update_status(f"🏷️ Organizzazione {idx+1}/{len(valid_items)}...")
+                    self.update_status(f"Do i nomi: {idx+1} di {len(to_name)}")
                     
                     res = None
                     if self.use_custom_rules_var.get() and self.custom_rules:
@@ -2049,21 +2005,19 @@ class DatariumApp(ctk.CTk):
                     cat = res.split('/')[0]
                     if cat not in groups: groups[cat] = []
                     groups[cat].append(item)
-                    self.set_progress(0.7 + 0.3 * ((idx+1)/max(1, len(valid_items))))
+                    self.set_progress(0.7 + 0.3 * ((idx+1)/max(1, len(to_name))))
                 
-                # Post-elaborazione: (1) casi incerti -> "Da_Rivedere"; (2) foto/video dello stesso
-                # evento (scatti ravvicinati) -> stessa cartella, per votazione.
-                for it_ in valid_items:
+                # Post-elaborazione: casi incerti -> "Da_Rivedere", poi il riordino d'insieme
+                # (Live Photo, documenti, eventi, cartelle minuscole): vedi folder_tidy.py.
+                for it_ in to_name:
                     if it_.get('_ai') and self._needs_review(it_):
                         it_['new'] = f"{it_['type']}/Da_Rivedere/{it_['old']}"
                         it_['_review'] = True
                 try:
-                    self._apply_event_clusters([
-                        it_ for it_ in valid_items
-                        if it_.get('_ai') and not it_.get('_review') and it_['type'] in ("Image", "Video")
-                        and not self.ai._is_descriptive_name(it_['old'])])
+                    folder_tidy.tidy(valid_items, self._event_timestamp, self.ai._is_descriptive_name)
                 except Exception as ev_err:
-                    print(f"[Organizer] Raggruppamento per evento saltato: {ev_err}")
+                    print(f"[Organizer] Riordino finale delle cartelle saltato: {ev_err}")
+                    folder_tidy.follow_photos(valid_items)
                 self._review_count = sum(1 for it_ in valid_items if it_.get('_review'))
 
                 self.last_groups = groups
@@ -2086,7 +2040,7 @@ class DatariumApp(ctk.CTk):
             n_rev = getattr(self, "_review_count", 0)
             n_faces = getattr(self, "_faces_deferred", 0)
             n_proj = len(getattr(self, "_code_projects", []))
-            self.update_status("✨ Analisi completata!" + (f" {n_rev} file in 'Da_Rivedere' (l'AI non era sicura)." if n_rev else "")
+            self.update_status("Analisi completata!" + (f" {n_rev} file da rivedere (l'AI non era sicura)." if n_rev else "")
                                + (f" {n_proj} progetti di codice lasciati intatti." if n_proj else "")
                                + (f" {n_faces} volti da nominare in Persone." if n_faces else ""))
             self.after(0, lambda: self.render_groups(self.last_groups))
@@ -2129,107 +2083,78 @@ class DatariumApp(ctk.CTk):
         except Exception:
             return None
 
-    def _apply_event_clusters(self, items, gap_seconds=1800):
-        """Scatti ravvicinati (pausa < 30 min tra uno e l'altro, stesso tipo) = stesso evento.
-        La cartella vincente (Categoria/Sottocategoria) e' quella scelta dalla maggioranza dei
-        membri (almeno il 50%): gli altri la adottano, cosi' la foto della nonna e quella di
-        gruppo della stessa festa non finiscono in posti diversi. Le foto con persone
-        identificate restano dove sono."""
-        from collections import Counter
-        timed = []
-        for it in items:
-            ts = self._event_timestamp(it)
-            if ts is not None:
-                timed.append((ts, it))
-        timed.sort(key=lambda x: x[0])
-        clusters, cur, last = [], [], None
-        for ts, it in timed:
-            if cur and (ts - last > gap_seconds or it['type'] != cur[-1]['type']):
-                clusters.append(cur)
-                cur = []
-            cur.append(it)
-            last = ts
-        if cur:
-            clusters.append(cur)
-
-        for cl in clusters:
-            if len(cl) < 2:
-                continue
-            folders = []
-            for it in cl:
-                p = it['new'].split('/')
-                folders.append("/".join(p[1:-1]) if len(p) >= 4 else None)
-            counts = Counter(f for f in folders if f)
-            if not counts:
-                continue
-            winner, n = counts.most_common(1)[0]
-            if n / len(cl) < 0.5:
-                continue
-            for it, f in zip(cl, folders):
-                if f and f != winner and "Persone_Identificate" not in f:
-                    it['new'] = f"{it['type']}/{winner}/{it['new'].split('/')[-1]}"
-
     def render_groups(self, groups):
-        for w in self.scroll_frame.winfo_children(): w.destroy()
-        
-        # Aggiorna Titolo
-        src_path = self.source_folder.get()
-        folder_name = os.path.basename(src_path)
-        self.preview_title.configure(text=f"Cartella {folder_name} ({src_path})")
+        """Mostra le proposte nella galleria (vedi preview_gallery.py). Le spunte gia' tolte
+        restano tolte se la vista viene ridisegnata."""
+        self.gallery.show(groups)
+        self._set_apply_enabled(bool(groups))
+        self._update_preview_counts()
 
-        # Costruiamo l'albero Tassonomia
-        for cat, items in groups.items():
-            # FRAME CATEGORIA (ACCORDION)
-            cat_frame = ctk.CTkFrame(self.scroll_frame, fg_color="transparent")
-            cat_frame.pack(fill="x", pady=2)
-            
-            content_frame = ctk.CTkFrame(self.scroll_frame, fg_color="transparent")
-            # Inizia CHIUSO come richiesto dall'utente
-            # content_frame.pack(fill="x", padx=20) # Non lo pacchiamo subito
-            
-            toggle_btn = ctk.CTkButton(cat_frame, text=f"📁 {cat} ^", anchor="w", fg_color=("#e2e8f0", "#1e293b"), text_color=("black", "white"), font=ctk.CTkFont(weight="bold"), 
-                                     command=lambda f=content_frame: self.toggle_accordion(f))
-            toggle_btn.pack(fill="x", side="left", expand=True)
-            
-            count_lbl = ctk.CTkLabel(cat_frame, text=f"{len(items)} file", font=ctk.CTkFont(size=12), text_color=ergo.MUTED)
-            count_lbl.pack(side="right", padx=10)
+    def _update_preview_counts(self):
+        n = self.gallery.included()
+        folders = {f for f, items in self.gallery.folders.items() if f and any(it["check"].get() for it in items)}
+        review = len(self.gallery.folders.get(folder_tidy.REVIEW, []))
+        text = f"{preview_gallery.files_label(n)} in {len(folders)} " + ("cartella" if len(folders) == 1 else "cartelle")
+        self.preview_sub.configure(text=text + (f", {review} da rivedere" if review else ""))
+        self.btn_apply_org.configure(text=f"Riordina {preview_gallery.files_label(n)}")
+        if self.last_groups and not getattr(self, "is_scanning", False):
+            self.btn_apply_org.configure(state="normal" if n else "disabled")
 
-            # Sottogruppi (Subcategories)
-            subs = {}
-            for it in items:
-                parts = it['new'].split('/')
-                # Formato atteso: Categoria/Sottocategoria/Nome.ext o Categoria/Nome.ext
-                sub = parts[1] if len(parts) > 2 else None
-                if sub not in subs: subs[sub] = []
-                subs[sub].append(it)
+    def _set_apply_enabled(self, enabled):
+        self.btn_constellation.configure(state="normal" if enabled else "disabled")
+        self.btn_apply_org.configure(state="normal" if enabled else "disabled")
 
-            for sub, sub_items in subs.items():
-                target_container = content_frame
-                if sub:
-                    sub_f = ctk.CTkFrame(content_frame, fg_color="transparent")
-                    sub_f.pack(fill="x", pady=1, padx=10)
-                    ctk.CTkLabel(sub_f, text=f"└─ 📂 {sub}", font=ctk.CTkFont(size=12, slant="italic")).pack(side="left")
-                    target_container = ctk.CTkFrame(content_frame, fg_color="transparent")
-                    target_container.pack(fill="x", padx=30)
+    def open_constellation(self):
+        if getattr(self, "is_scanning", False) or not getattr(self, "last_groups", None):
+            ergo.toast(self, "Aspetta che l'analisi sia finita", kind="info")
+            return
+        srv = getattr(self, "_constellation", None)
+        if srv is None:
+            srv = constellation.ConstellationServer(run_on_ui=lambda fn: self.after(0, fn))
+            srv.state_fn = self._constellation_state
+            srv.on_apply = self._constellation_apply
+            srv.on_changed = lambda: self.render_groups(self.last_groups)
+            srv.start()
+            self._constellation = srv
+        groups = self.last_groups
+        excluded = {id(it) for lst in groups.values() for it in lst
+                    if it.get('check') is not None and not it['check'].get()}
+        src = self.source_folder.get()
+        title = os.path.basename(os.path.normpath(src)) or src
+        self.btn_constellation.configure(state="disabled", text="Preparo le miniature…")
 
-                for it in sub_items:
-                    row = ctk.CTkFrame(target_container, fg_color="transparent")
-                    row.pack(fill="x", pady=1)
-                    
-                    # Nome file (senza path categoria)
-                    display_name = it['new'].split('/')[-1]
-                    ctk.CTkLabel(row, text=f"• {it['old']} ➜ {display_name}", font=ctk.CTkFont(size=12), wraplength=450, justify="left").pack(side="left", padx=5)
-                    
-                    it['check'] = ctk.BooleanVar(value=True)
-                    ctk.CTkCheckBox(row, text="", variable=it['check'], width=20).pack(side="right", padx=5)
+        def bg():
+            try:
+                srv.load(groups, excluded, title, src,
+                         video_frame_fn=self.ai._extract_video_frame,
+                         progress_cb=lambda v: self.after(0, lambda: self.btn_constellation.configure(
+                             text=f"Preparo le miniature… {int(v * 100)}%")))
+                import webbrowser
+                webbrowser.open(srv.url)
+            except Exception as e:
+                err = str(e)
+                self.after(0, lambda: ergo.toast(self, f"Vista costellazione non disponibile: {err}", kind="error"))
+            finally:
+                self.after(0, lambda: self.btn_constellation.configure(state="normal", text="Vista costellazione"))
+        threading.Thread(target=bg, daemon=True).start()
 
-    def toggle_accordion(self, frame):
-        if frame.winfo_viewable():
-            frame.pack_forget()
-        else:
-            frame.pack(fill="x", padx=20, after=frame.master.winfo_children()[frame.master.winfo_children().index(frame)-1])
+    def _constellation_state(self):
+        return (float(getattr(self, "_last_progress", 0) or 0),
+                str(getattr(self, "_last_status_text", "") or ""),
+                bool(getattr(self, "is_scanning", False)))
+
+    def _constellation_apply(self):
+        """Chiamato dalla pagina (sul thread Tk) dopo la conferma: stesso flusso del pulsante."""
+        if getattr(self, "is_scanning", False) or not self.control_folder.get():
+            return False
+        self.show_page("Preview")
+        self.execute_organization()
+        return True
 
     def execute_organization(self):
+        if getattr(self, "is_scanning", False) or not self.last_groups:
+            return
+        self._set_apply_enabled(False)
         self.set_sidebar_state("disabled")
         self.is_scanning = True
         self.stop_ai = False
@@ -2246,7 +2171,7 @@ class DatariumApp(ctk.CTk):
                 if not dest: return
 
                 # 1. ZIP BACKUP PREVENTIVO (Sempre nella sorgente, con protezione ricorsione)
-                self.update_status("📦 Creazione backup di sicurezza...")
+                self.update_status("Creazione backup di sicurezza...")
                 import datetime
                 import zipfile
                 
@@ -2291,9 +2216,10 @@ class DatariumApp(ctk.CTk):
                     from tkinter import messagebox
                     err = str(e)
                     self.after(0, lambda: messagebox.showerror("Errore Backup", f"Impossibile creare lo ZIP: {err}"))
+                    self.after(0, lambda: self._set_apply_enabled(True))  # niente spostato: si puo' riprovare
                     return
 
-                self.update_status("🚀 Riorganizzazione in corso...")
+                self.update_status("Riorganizzazione in corso...")
                 journal = move_journal.MoveJournal(self.get_journal_dir(), "organizer", src)
                 write_xmp = self.organizer_write_xmp.get()
                 to_proc = []
@@ -2350,7 +2276,7 @@ class DatariumApp(ctk.CTk):
                     self.set_progress(0.1 + 0.9 * ((i+1)/max(1, len(to_proc))))
 
                 self.set_progress(1.0)
-                self.update_status(f"✨ Completato! Cartella riorganizzata e ZIP creato. Puoi annullare con «Annulla organizzazione».")
+                self.update_status(f"Completato! Cartella riorganizzata e ZIP creato. Puoi annullare con «Annulla riordino».")
                 self.after(0, self._refresh_org_undo_button)
                 self.send_local_notification("Datarium - Riorganizzazione Completata", f"Elaborati con successo {len(to_proc)} file.")
             finally:
@@ -2375,15 +2301,15 @@ class DatariumApp(ctk.CTk):
                 if btn is self.btn_org_undo:
                     btn.pack(side="right", padx=10)
                 else:
-                    btn.place(relx=0.5, rely=0.5, y=70, anchor="center")
+                    btn.place(relx=0.5, rely=0.42, y=100, anchor="center")
             else:
                 btn.pack_forget() if btn is self.btn_org_undo else btn.place_forget()
         if hasattr(self, "org_undo_info"):
             if data:
                 n = sum(1 for _ in data.get("moves", []))
                 when = str(data.get("created", "")).replace("T", " alle ")
-                self.org_undo_info.configure(text=f"Ultima organizzazione: {n} file, {when}  ·  cartella {data.get('root', '')}")
-                self.org_undo_info.place(relx=0.5, rely=0.5, y=106, anchor="center")
+                self.org_undo_info.configure(text=f"Ultimo riordino: {n} file, {when}  ·  cartella {data.get('root', '')}")
+                self.org_undo_info.place(relx=0.5, rely=0.42, y=136, anchor="center")
             else:
                 self.org_undo_info.place_forget()
 
@@ -2396,7 +2322,7 @@ class DatariumApp(ctk.CTk):
             return
         n = len(data.get("moves", []))
         if not messagebox.askyesno(
-                "Annulla organizzazione",
+                "Annulla riordino",
                 f"Rimetto {n} file nella posizione che avevano prima dell'organizzazione del "
                 f"{str(data.get('created', '')).replace('T', ' alle ')}?\n\n"
                 "Le cartelle create da Datarium vengono rimosse solo se restano vuote. "
@@ -2408,14 +2334,15 @@ class DatariumApp(ctk.CTk):
         def run():
             try:
                 restored, failed = move_journal.undo(
-                    data, progress_cb=lambda i, t: self.update_status(f"↩ Ripristino {i + 1}/{t}…") if i % 10 == 0 else None)
+                    data, progress_cb=lambda i, t: self.update_status(f"Ripristino {i + 1}/{t}…") if i % 10 == 0 else None)
             finally:
                 self.is_scanning = False
 
             def done():
                 self.set_sidebar_state("normal")
                 self._refresh_org_undo_button()
-                self.update_status(f"↩ Organizzazione annullata: {restored} file rimessi al loro posto.")
+                self._set_apply_enabled(bool(self.last_groups) and not failed)
+                self.update_status(f"Organizzazione annullata: {restored} file rimessi al loro posto.")
                 if failed:
                     details = "\n".join(f"• {os.path.basename(f)}: {why}" for f, why in failed[:10])
                     messagebox.showwarning("Annullamento parziale",
@@ -2428,10 +2355,13 @@ class DatariumApp(ctk.CTk):
         threading.Thread(target=run, daemon=True).start()
 
     def _update_face_mode_visibility(self):
-        if not hasattr(self, "face_mode_row"):
+        if not hasattr(self, "face_mode_seg"):
             return
-        state = "normal" if self.organizer_identify_people.get() else "disabled"
-        self.face_mode_seg.configure(state=state)
+        if self.organizer_identify_people.get():
+            self.face_mode_row.pack(anchor="w", pady=(6, 4))
+        else:
+            self.face_mode_row.pack_forget()
+            self.face_mode_row.master.configure(height=1)
 
     # =====================================================================================
     # UTILITA' COMUNI ALLE PAGINE CON MINIATURE
@@ -2470,8 +2400,61 @@ class DatariumApp(ctk.CTk):
             print(f"Impossibile aprire {path}: {e}")
 
     def _page_header(self, page, title, subtitle):
-        ctk.CTkLabel(page, text=title, font=ctk.CTkFont(size=28, weight="bold")).pack(anchor="w", pady=(0, 4))
-        ctk.CTkLabel(page, text=subtitle, text_color=ergo.MUTED, justify="left", wraplength=760).pack(anchor="w", pady=(0, 14))
+        ctk.CTkLabel(page, text=title, font=ctk.CTkFont(size=22, weight="bold")).pack(anchor="w")
+        ctk.CTkLabel(page, text=subtitle, text_color=ergo.MUTED, justify="left", wraplength=640).pack(anchor="w", pady=(2, 14))
+
+    def _card(self, parent, title=None, text=None):
+        """Riquadro con titolo e spiegazione; restituisce il contenitore interno."""
+        card = ctk.CTkFrame(parent, corner_radius=12)
+        card.pack(fill="x", pady=(0, 12))
+        body = ctk.CTkFrame(card, fg_color="transparent")
+        body.pack(fill="x", padx=20, pady=16)
+        if title:
+            ctk.CTkLabel(body, text=title, font=ctk.CTkFont(size=15, weight="bold")).pack(anchor="w", pady=(0, 2 if text else 8))
+        if text:
+            ctk.CTkLabel(body, text=text, text_color=ergo.MUTED, justify="left", wraplength=580).pack(anchor="w", pady=(0, 8))
+        return body
+
+    def _secondary(self, parent, text, command, icon=None, width=100, height=34, **kw):
+        """Pulsante non principale: contorno neutro. L'arancio pieno e' uno solo per pagina."""
+        return ctk.CTkButton(parent, text=text, command=command, width=width, height=height, fg_color="transparent",
+                             border_width=1, image=ui_icons.icon(icon, 16) if icon else None, **kw)
+
+    def _path_row(self, parent, label, var, command, clear=None, hint=None):
+        """Riga "etichetta, percorso scelto, Scegli": uguale in tutte le pagine."""
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(fill="x", pady=5)
+        row.columnconfigure(1, weight=1)
+        ctk.CTkLabel(row, text=label, width=150, anchor="w").grid(row=0, column=0, sticky="w")
+        entry = ctk.CTkEntry(row, textvariable=var, height=34)
+        entry.grid(row=0, column=1, sticky="ew", padx=(0, 8))
+        if clear:
+            b = self._secondary(row, "", clear, icon="close", width=34)
+            b.grid(row=0, column=2, padx=(0, 8))
+            ergo.tooltip(b, "Svuota")
+        self._secondary(row, "Scegli", command, icon="folder").grid(row=0, column=3)
+        if hint:
+            ctk.CTkLabel(row, text=hint, text_color=ergo.MUTED, font=ctk.CTkFont(size=12), height=18, justify="left",
+                         wraplength=420).grid(row=1, column=1, columnspan=3, sticky="w", pady=(2, 0))
+        return entry
+
+    def _disclosure(self, parent, title):
+        """Sezione chiusa per le opzioni che servono a pochi. Restituisce (contenuto, apri)."""
+        card = ctk.CTkFrame(parent, corner_radius=12)
+        card.pack(fill="x", pady=(0, 12))
+        body = ctk.CTkFrame(card, fg_color="transparent")
+
+        def show(opened):
+            head.configure(image=ui_icons.icon("down" if opened else "open", 14))
+            if opened:
+                body.pack(fill="x", padx=20, pady=(0, 16))
+            else:
+                body.pack_forget()
+        head = ctk.CTkButton(card, text=title, image=ui_icons.icon("open", 14), anchor="w", height=40, fg_color="transparent",
+                             hover_color=brand.SURFACE_RAISED, font=ctk.CTkFont(size=14, weight="bold"),
+                             command=lambda: show(not body.winfo_manager()))
+        head.pack(fill="x", padx=8, pady=5)
+        return body, lambda: show(True)
 
     # =====================================================================================
     # PERSONE (ispirata alla vista People di Lightroom/LightCraft)
@@ -2502,7 +2485,7 @@ class DatariumApp(ctk.CTk):
         self.people_progress = ctk.CTkProgressBar(page, height=8)
         self.people_progress.set(0)
 
-        self.people_scroll = ctk.CTkScrollableFrame(page, fg_color=("gray95", "gray10"))
+        self.people_scroll = ctk.CTkScrollableFrame(page, fg_color=brand.SURFACE)
         self.people_scroll.pack(fill="both", expand=True, pady=(6, 0))
         self._people_images = []
 
@@ -2536,7 +2519,7 @@ class DatariumApp(ctk.CTk):
         people = self.face_mem.list_people()
         if not people:
             self._empty_state(self.people_scroll, "Nessuna persona ancora",
-                              "Usa «Cerca volti in una cartella…» oppure attiva «Identifica Persone» nell'Organizer: "
+                              "Usa «Cerca volti in una cartella…» oppure attiva «Riconosci le persone» in Riordina cartella: "
                               "i volti che nomini compariranno qui.")
             return
         grid = ctk.CTkFrame(self.people_scroll, fg_color="transparent")
@@ -2545,7 +2528,7 @@ class DatariumApp(ctk.CTk):
         for c in range(cols):
             grid.columnconfigure(c, weight=1, uniform="people")
         for i, (name, n_samples, thumb) in enumerate(people):
-            card = ctk.CTkFrame(grid, corner_radius=12, border_width=1, border_color=("gray85", "gray20"))
+            card = ctk.CTkFrame(grid, corner_radius=12, border_width=1, border_color=brand.BORDER)
             card.grid(row=i // cols, column=i % cols, padx=8, pady=8, sticky="nsew")
             img = self._load_thumb(thumb, 96) if thumb else None
             if img:
@@ -2562,7 +2545,7 @@ class DatariumApp(ctk.CTk):
             row = ctk.CTkFrame(card, fg_color="transparent")
             row.pack(pady=(8, 12))
             b_ren = ctk.CTkButton(row, text="Rinomina", width=84, height=28, fg_color="transparent", border_width=1,
-                                  text_color=("gray10", "gray90"), command=lambda n=name: self.people_rename(n))
+                                  text_color=brand.TEXT, command=lambda n=name: self.people_rename(n))
             b_ren.pack(side="left", padx=3)
             ergo.tooltip(b_ren, "Scrivendo il nome di un'altra persona già presente, le due vengono unite.")
             ctk.CTkButton(row, text="Elimina", width=70, height=28, fg_color="transparent", border_width=1,
@@ -2574,7 +2557,7 @@ class DatariumApp(ctk.CTk):
         if not groups:
             self._empty_state(self.people_scroll, "Nessun volto da identificare",
                               "Qui arrivano i volti che Datarium non conosce: dalla ricerca in una cartella o "
-                              "dall'Organizer con l'opzione «Nomina dopo». I volti simili vengono raggruppati, "
+                              "da Riordina cartella con l'opzione «Nomina dopo». I volti simili vengono raggruppati, "
                               "così basta scrivere il nome una volta sola.")
             return
         known = [p[0] for p in self.face_mem.list_people()]
@@ -2612,7 +2595,7 @@ class DatariumApp(ctk.CTk):
             combo.bind("<Return>", save)
             ctk.CTkButton(actions, text="Salva nome", width=96, command=save).pack(side="left", padx=4)
             ctk.CTkButton(actions, text="Ignora", width=70, fg_color="transparent", border_width=1,
-                          text_color=("gray10", "gray90"),
+                          text_color=brand.TEXT,
                           command=lambda i=ids: (self.face_mem.discard_pending(i), self.refresh_people_page())).pack(side="left", padx=4)
         if len(groups) > max_groups:
             ctk.CTkLabel(self.people_scroll, text=f"Mostrati i primi {max_groups} gruppi su {len(groups)}: "
@@ -2703,7 +2686,7 @@ class DatariumApp(ctk.CTk):
     def init_cull_page(self):
         page = ctk.CTkFrame(self.content_container, fg_color="transparent")
         self.pages["Cull"] = page
-        self._page_header(page, "Selezione Foto",
+        self._page_header(page, "Scegli le foto",
                           "Trova raffiche, quasi-doppioni e foto mosse e ti propone di tenere solo le migliori. "
                           f"Le scartate vengono spostate nella cartella «{culling.REJECT_DIR_NAME}», mai cancellate, "
                           "e lo spostamento si può annullare.")
@@ -2712,7 +2695,7 @@ class DatariumApp(ctk.CTk):
         row.pack(fill="x")
         ctk.CTkLabel(row, text="Cartella:").pack(side="left", padx=(0, 8))
         ctk.CTkEntry(row, textvariable=self.cull_folder, placeholder_text="Scegli la cartella con le foto").pack(side="left", fill="x", expand=True)
-        ctk.CTkButton(row, text="Scegli…", width=90, fg_color="transparent", border_width=1, text_color=("gray10", "gray90"),
+        ctk.CTkButton(row, text="Scegli…", width=90, fg_color="transparent", border_width=1, text_color=brand.TEXT,
                       command=lambda: self._pick_into(self.cull_folder, "Cartella con le foto da selezionare")).pack(side="left", padx=8)
         self.btn_cull_run = ctk.CTkButton(row, text="Analizza", width=110, command=self.cull_analyze)
         self.btn_cull_run.pack(side="left")
@@ -2722,7 +2705,7 @@ class DatariumApp(ctk.CTk):
         self.cull_progress = ctk.CTkProgressBar(page, height=8)
         self.cull_progress.set(0)
 
-        self.cull_scroll = ctk.CTkScrollableFrame(page, fg_color=("gray95", "gray10"))
+        self.cull_scroll = ctk.CTkScrollableFrame(page, fg_color=brand.SURFACE)
         self.cull_scroll.pack(fill="both", expand=True, pady=(6, 8))
         self._empty_state(self.cull_scroll, "Scegli una cartella e premi «Analizza»",
                           "Legge JPEG, PNG, TIFF, WebP, HEIC e i RAW delle fotocamere (dall'anteprima incorporata). Per ogni gruppo di scatti simili la più nitida è segnata "
@@ -2735,8 +2718,8 @@ class DatariumApp(ctk.CTk):
         self.cull_summary.pack(side="left")
         self.btn_cull_move = ctk.CTkButton(foot, text="Sposta le scartate", width=170, state="disabled", command=self.cull_move_selected)
         self.btn_cull_move.pack(side="right")
-        self.btn_cull_undo = ctk.CTkButton(foot, text="↩ Annulla ultimo spostamento", fg_color="transparent", border_width=1,
-                                           text_color=("gray10", "gray90"), command=self.cull_undo)
+        self.btn_cull_undo = ctk.CTkButton(foot, text="Annulla ultimo spostamento", fg_color="transparent", border_width=1,
+                                           text_color=brand.TEXT, command=self.cull_undo)
         self.btn_cull_undo.pack(side="right", padx=10)
         self._cull_images = []
         self._cull_items = []
@@ -2809,7 +2792,7 @@ class DatariumApp(ctk.CTk):
         def tile(parent, it, label, label_color, preselect):
             nonlocal shown
             shown += 1
-            box = ctk.CTkFrame(parent, corner_radius=8, fg_color=("gray90", "gray17"))
+            box = ctk.CTkFrame(parent, corner_radius=8, fg_color=brand.SURFACE_RAISED)
             box.pack(side="left", padx=4, pady=4)
             img = self._load_thumb(it["path"], 150)
             lbl = ctk.CTkLabel(box, text="" if img else os.path.basename(it["path"]), image=img, width=150, height=110)
@@ -2835,7 +2818,7 @@ class DatariumApp(ctk.CTk):
                 row.pack(fill="x", padx=4)
                 for k, it in enumerate(g[:8]):
                     if k == 0:
-                        tile(row, it, "★ Migliore", ergo.SUCCESS, False)
+                        tile(row, it, "Migliore", ergo.SUCCESS, False)
                     else:
                         tile(row, it, culling.sharpness_label(it["sharp"], med), ergo.MUTED, True)
                 if len(g) > 8:
@@ -2917,100 +2900,60 @@ class DatariumApp(ctk.CTk):
             ergo.toast(self, f"{restored} foto rimesse al loro posto")
         self.cull_status.configure(text="Spostamento annullato. Premi «Analizza» per aggiornare i risultati.", text_color=ergo.MUTED)
 
+    HASH_AUTO = "Automatico (consigliato)"
+
     def init_hash_pages(self):
-        # 1. Page: HashHome (Drawing 2 updated)
+        # 1. Scelta di cosa controllare
         page_home = ctk.CTkFrame(self.content_container, fg_color="transparent")
         self.pages["HashHome"] = page_home
-
-        # Centered frame for action buttons
-        btn_row = ctk.CTkFrame(page_home, fg_color="transparent")
-        btn_row.pack(anchor="center", pady=(0, 20))
-
-        btn_file = ctk.CTkButton(btn_row, text="📂 Seleziona File", font=ctk.CTkFont(size=18, weight="bold"), height=60, width=280, corner_radius=12, command=self.pick_hash_file_home)
-        btn_file.pack(side="left", padx=10)
-
-        btn_folder = ctk.CTkButton(btn_row, text="📁 Seleziona Cartella", font=ctk.CTkFont(size=18, weight="bold"), height=60, width=280, corner_radius=12, command=self.pick_hash_folder_home)
-        btn_folder.pack(side="left", padx=10)
-
-        # Recent actions header below the buttons
-        ctk.CTkLabel(page_home, text="Aperti di recente", font=ctk.CTkFont(size=20, weight="bold")).pack(anchor="w", pady=(10, 10))
-
-        rec_f = ctk.CTkFrame(page_home, corner_radius=15, border_width=1, border_color=("gray85", "gray15"))
-        rec_f.pack(fill="both", expand=True, padx=5, pady=5)
-
-        # Scrollable recent actions frame
-        self.recent_hash_scroll = ctk.CTkScrollableFrame(rec_f, fg_color="transparent")
-        self.recent_hash_scroll.pack(fill="both", expand=True, padx=15, pady=15)
+        self._page_header(page_home, "Verifica file", "Controlla se due copie sono identiche o trova i doppioni esatti. Datarium legge i file, non li modifica.")
+        row = ctk.CTkFrame(page_home, fg_color="transparent")
+        row.pack(anchor="w", pady=(0, 18))
+        ctk.CTkButton(row, text="Scegli cartella", image=ui_icons.icon("folder", color=brand.ON_ACCENT), height=42, width=170,
+                      font=ctk.CTkFont(size=14, weight="bold"), command=self.pick_hash_folder_home).pack(side="left")
+        self._secondary(row, "Scegli file", self.pick_hash_file_home, icon="file", width=140, height=42).pack(side="left", padx=10)
+        ctk.CTkLabel(page_home, text="Controllati di recente", font=ctk.CTkFont(size=15, weight="bold")).pack(anchor="w", pady=(0, 6))
+        self.recent_hash_scroll = ctk.CTkScrollableFrame(page_home, corner_radius=12)
+        self.recent_hash_scroll.pack(fill="both", expand=True)
         self.update_recent_hash_ui()
 
-        # 2. Page: HashOptions (Drawing 1)
+        # 2. Opzioni: si adattano alla finestra e i pulsanti restano sempre visibili
         page_opts = ctk.CTkFrame(self.content_container, fg_color="transparent")
         self.pages["HashOptions"] = page_opts
+        self._page_header(page_opts, "Verifica file", "Con una cartella Datarium cerca i doppioni; con due controlla se sono uguali.")
+        foot = ctk.CTkFrame(page_opts, fg_color="transparent")
+        foot.pack(side="bottom", fill="x", pady=(10, 0))
+        self._secondary(foot, "Annulla", lambda: self.show_page("HashHome"), width=110, height=38).pack(side="left")
+        ctk.CTkButton(foot, text="Avvia verifica", width=160, height=38, font=ctk.CTkFont(weight="bold"), command=self.run_hash_verification).pack(side="right")
+        area = ctk.CTkScrollableFrame(page_opts, fg_color="transparent", corner_radius=0)
+        area.pack(fill="both", expand=True)
 
-        modal = ctk.CTkFrame(page_opts, width=650, height=650, corner_radius=20, border_width=2, border_color=("gray80", "gray20"))
-        modal.place(relx=0.5, rely=0.5, anchor="center")
-        modal.pack_propagate(False)
+        c = self._card(area, "Cosa controllare")
+        for label, var, pick, which in (("Cartella", self.hash_source_folder, self.pick_hash_folder, "folder"),
+                                        ("Confronta con", self.hash_source_folder_2, self.pick_hash_folder_2, "folder2"),
+                                        ("Oppure file", self.hash_source_file, self.pick_hash_file, "file")):
+            self._path_row(c, label, var, pick, clear=lambda w=which: self._clear_hash_field(w)).configure(state="readonly")
 
-        ctk.CTkLabel(modal, text="Selezione Hash", font=ctk.CTkFont(size=24, weight="bold")).pack(pady=(30, 20))
-
-        # File Pick Row
-        f_row = ctk.CTkFrame(modal, fg_color="transparent")
-        f_row.pack(fill="x", padx=40, pady=10)
-        ctk.CTkLabel(f_row, text="File:", font=ctk.CTkFont(weight="bold")).pack(side="left")
-        ctk.CTkLabel(f_row, textvariable=self.hash_source_file, text_color=ergo.MUTED, font=ctk.CTkFont(size=12), wraplength=320, anchor="w", justify="left").pack(side="left", padx=10, fill="x", expand=True)
-        ctk.CTkButton(f_row, text="📁", width=40, command=self.pick_hash_file).pack(side="right")
-        ctk.CTkButton(f_row, text="✖", width=32, fg_color="transparent", border_width=1, text_color=("gray10", "gray90"), command=lambda: self._clear_hash_field("file")).pack(side="right", padx=(0, 6))
-
-        # Folder Pick Row
-        fold_row = ctk.CTkFrame(modal, fg_color="transparent")
-        fold_row.pack(fill="x", padx=40, pady=10)
-        ctk.CTkLabel(fold_row, text="Cartella:", font=ctk.CTkFont(weight="bold")).pack(side="left")
-        ctk.CTkLabel(fold_row, textvariable=self.hash_source_folder, text_color=ergo.MUTED, font=ctk.CTkFont(size=12), wraplength=320, anchor="w", justify="left").pack(side="left", padx=10, fill="x", expand=True)
-        ctk.CTkButton(fold_row, text="📂", width=40, command=self.pick_hash_folder).pack(side="right")
-        ctk.CTkButton(fold_row, text="✖", width=32, fg_color="transparent", border_width=1, text_color=("gray10", "gray90"), command=lambda: self._clear_hash_field("folder")).pack(side="right", padx=(0, 6))
-
-        # Folder 2 Pick Row
-        fold_row_2 = ctk.CTkFrame(modal, fg_color="transparent")
-        fold_row_2.pack(fill="x", padx=40, pady=10)
-        ctk.CTkLabel(fold_row_2, text="Cartella 2 (Confronto):", font=ctk.CTkFont(weight="bold")).pack(side="left")
-        ctk.CTkLabel(fold_row_2, textvariable=self.hash_source_folder_2, text_color=ergo.MUTED, font=ctk.CTkFont(size=12), wraplength=250, anchor="w", justify="left").pack(side="left", padx=10, fill="x", expand=True)
-        ctk.CTkButton(fold_row_2, text="📂", width=40, command=self.pick_hash_folder_2).pack(side="right")
-        ctk.CTkButton(fold_row_2, text="✖", width=32, fg_color="transparent", border_width=1, text_color=("gray10", "gray90"), command=lambda: self._clear_hash_field("folder2")).pack(side="right", padx=(0, 6))
-
-        # Hash Algo
-        algo_row = ctk.CTkFrame(modal, fg_color="transparent")
-        algo_row.pack(fill="x", padx=40, pady=10)
-        ctk.CTkLabel(algo_row, text="Algoritmo Hash:", font=ctk.CTkFont(weight="bold")).pack(side="left")
-        self.algo_menu = ctk.CTkOptionMenu(algo_row, values=["-Scegli-", "SHA-256", "MD5", "SHA-1", "xxHash64"], variable=self.selected_hash_algo, width=140)
-        self.algo_menu.pack(side="right")
-
-        # Checkboxes Row
-        check_row = ctk.CTkFrame(modal, fg_color="transparent")
-        check_row.pack(fill="x", padx=40, pady=10)
-        
-        chk_dups = ctk.CTkCheckBox(check_row, text="Evidenzia File con stesso hash", variable=self.highlight_dups, font=ctk.CTkFont(size=13), command=self.toggle_compare_contents_visibility)
-        chk_dups.pack(anchor="w", pady=3)
-        
-        self.chk_compare = ctk.CTkCheckBox(check_row, text="Confronta contenuto (rilegge i file: raddoppia i tempi)", variable=self.compare_contents, font=ctk.CTkFont(size=13))
+        c = self._card(area, "Doppioni")
+        ctk.CTkCheckBox(c, text="Evidenzia i file uguali", variable=self.highlight_dups, command=self.toggle_compare_contents_visibility).pack(anchor="w", pady=5)
+        self.chk_compare = ctk.CTkCheckBox(c, text="Ricontrolla anche il contenuto (raddoppia i tempi)", variable=self.compare_contents)
         if self.highlight_dups.get():
             self.chk_compare.pack(anchor="w", pady=3, padx=(20, 0))
 
-        # Verifica rapida e spegnimento (utile per dischi da centinaia di GB)
-        opt_row2 = ctk.CTkFrame(modal, fg_color="transparent")
-        opt_row2.pack(fill="x", padx=40, pady=(4, 0))
-        ctk.CTkCheckBox(opt_row2, text="Verifica rapida (campiona 3 blocchi per file: molto piu' veloce, meno sicura)", variable=self.hash_quick_mode, font=ctk.CTkFont(size=12)).pack(anchor="w", pady=3)
-        ctk.CTkCheckBox(opt_row2, text="Spegni il PC al termine (annullabile, solo se non ci sono differenze)", variable=self.hash_shutdown_after, font=ctk.CTkFont(size=12)).pack(anchor="w", pady=3)
-
-        # Footer Row
-        footer_btn_f = ctk.CTkFrame(modal, fg_color="transparent")
-        footer_btn_f.pack(side="bottom", fill="x", padx=40, pady=30)
-        ctk.CTkButton(footer_btn_f, text="Annulla", fg_color="transparent", border_width=2, width=120, command=lambda: self.show_page("HashHome")).pack(side="left")
-        ctk.CTkButton(footer_btn_f, text="Conferma", width=140, font=ctk.CTkFont(weight="bold"), command=self.run_hash_verification).pack(side="right")
+        c, _ = self._disclosure(area, "Altre opzioni")
+        algo_row = ctk.CTkFrame(c, fg_color="transparent")
+        algo_row.pack(fill="x", pady=5)
+        ctk.CTkLabel(algo_row, text="Tipo di impronta (hash)", width=170, anchor="w").pack(side="left")
+        self.algo_menu = ctk.CTkOptionMenu(algo_row, values=[self.HASH_AUTO, "SHA-256", "MD5", "SHA-1", "xxHash64"], variable=self.selected_hash_algo, width=210)
+        self.algo_menu.pack(side="left")
+        ctk.CTkCheckBox(c, text="Verifica rapida: legge solo 3 parti di ogni file, meno sicura", variable=self.hash_quick_mode).pack(anchor="w", pady=5)
+        ctk.CTkCheckBox(c, text="Spegni il PC al termine (annullabile, solo se non ci sono differenze)", variable=self.hash_shutdown_after).pack(anchor="w", pady=5)
 
         # 3. Page: HashResults (Drawing 3)
         page_results = ctk.CTkFrame(self.content_container, fg_color="transparent")
         self.pages["HashResults"] = page_results
 
+        self._page_header(page_results, "Risultato della verifica", "Datarium legge un file alla volta. Il confronto tra le cartelle arriva alla fine.")
         # Barra di avanzamento e stato (visibili durante il calcolo degli hash)
         self.hash_progress_frame = ctk.CTkFrame(page_results, fg_color="transparent")
         self.hash_progress_frame.pack(fill="x", pady=(0, 5))
@@ -3018,12 +2961,10 @@ class DatariumApp(ctk.CTk):
         self.hash_status_lbl.pack(anchor="w", padx=5)
         self.hash_progress_bar = ctk.CTkProgressBar(self.hash_progress_frame, height=10)
         self.hash_progress_bar.pack(fill="x", padx=5, pady=(2, 0))
-        ctk.CTkLabel(self.hash_progress_frame, text="Passo 1: calcolo l'hash di ogni file, uno alla volta. Il confronto tra le cartelle avviene alla fine, per percorso.",
-                     font=ctk.CTkFont(size=12), text_color=ergo.MUTED, anchor="w", justify="left", wraplength=700).pack(anchor="w", padx=5, pady=(2, 0))
         self.hash_progress_bar.set(0)
 
         # A single master scrollable frame to hold all tables/sections
-        self.hash_results_scroll = ctk.CTkScrollableFrame(page_results, fg_color=("gray95", "gray10"))
+        self.hash_results_scroll = ctk.CTkScrollableFrame(page_results, fg_color=brand.SURFACE)
         self.hash_results_scroll.pack(fill="both", expand=True, pady=(5, 10))
 
         # Bottom buttons
@@ -3031,10 +2972,10 @@ class DatariumApp(ctk.CTk):
         bot_f.pack(fill="x", side="bottom")
         ctk.CTkButton(bot_f, text="Indietro", fg_color="transparent", border_width=1, width=120, command=lambda: self.show_page("HashOptions")).pack(side="left")
         
-        self.btn_export_hash = ctk.CTkButton(bot_f, text="📄 Esporta Report PDF", font=ctk.CTkFont(weight="bold"), command=self.export_hash_report)
+        self.btn_export_hash = ctk.CTkButton(bot_f, text="Esporta report PDF", font=ctk.CTkFont(weight="bold"), command=self.export_hash_report)
         self.btn_export_hash.pack(side="right", padx=10)
         
-        ctk.CTkButton(bot_f, text="Torna alla Home", width=140, fg_color="transparent", border_width=1, text_color=("gray10", "gray90"), command=lambda: self.show_page("HashHome")).pack(side="right")
+        ctk.CTkButton(bot_f, text="Nuova verifica", width=140, fg_color="transparent", border_width=1, text_color=brand.TEXT, command=lambda: self.show_page("HashHome")).pack(side="right")
 
     def toggle_compare_contents_visibility(self):
         if self.highlight_dups.get():
@@ -3105,7 +3046,7 @@ class DatariumApp(ctk.CTk):
             w.destroy()
         
         if not self.recent_hash_files:
-            ctk.CTkLabel(self.recent_hash_scroll, text="Nessun file aperto di recente.", text_color=ergo.MUTED, font=ctk.CTkFont(size=12)).pack(pady=10)
+            ctk.CTkLabel(self.recent_hash_scroll, text="Qui trovi gli ultimi file che hai controllato.", text_color=ergo.MUTED, font=ctk.CTkFont(size=12)).pack(pady=10)
         else:
             for item in self.recent_hash_files:
                 row = ctk.CTkFrame(self.recent_hash_scroll, fg_color="transparent")
@@ -3114,7 +3055,7 @@ class DatariumApp(ctk.CTk):
                 lbl = ctk.CTkLabel(row, text=os.path.basename(item), font=ctk.CTkFont(size=12), anchor="w", justify="left")
                 lbl.pack(side="left", padx=5, fill="x", expand=True)
                 
-                btn = ctk.CTkButton(row, text="🔍 Scansiona", width=70, height=22, font=ctk.CTkFont(size=12), command=lambda p=item: self.select_recent_file(p))
+                btn = self._secondary(row, "Controlla", lambda p=item: self.select_recent_file(p), width=90, height=28)
                 btn.pack(side="right", padx=5)
 
     def select_recent_file(self, path):
@@ -3505,10 +3446,10 @@ class DatariumApp(ctk.CTk):
             return False
 
     def create_section_header(self, parent, text):
-        f = ctk.CTkFrame(parent, fg_color=("#cbd5e1", "#334155"), height=35, corner_radius=5)
-        f.pack(fill="x", pady=(15, 5))
+        f = ctk.CTkFrame(parent, fg_color="transparent", height=30)
+        f.pack(fill="x", pady=(16, 4))
         f.pack_propagate(False)
-        ctk.CTkLabel(f, text=text, font=ctk.CTkFont(size=14, weight="bold")).pack(side="left", padx=15)
+        ctk.CTkLabel(f, text=text, font=ctk.CTkFont(size=15, weight="bold")).pack(side="left", padx=10)
         return f
 
     def create_table_header(self, parent):
@@ -3563,7 +3504,7 @@ class DatariumApp(ctk.CTk):
             sd_list.append(sd2)
             
         algo = self.selected_hash_algo.get()
-        if algo == "-Scegli-":
+        if algo == self.HASH_AUTO:
             # xxHash64 e' molto piu' veloce di SHA-256 e basta per verificare copie/backup
             try:
                 import xxhash  # noqa: F401
@@ -3828,11 +3769,11 @@ class DatariumApp(ctk.CTk):
         if comp:
             self._render_hash_comparison(comp)
 
-        self.create_section_header(self.hash_results_scroll, "📋 Tutti i file e gli hash")
+        self.create_section_header(self.hash_results_scroll, "Tutti i file e gli hash")
         self.create_table_header(self.hash_results_scroll)
         self.populate_section(self.hash_results_scroll, results)
 
-        self.create_section_header(self.hash_results_scroll, "🔄 File con hash uguale")
+        self.create_section_header(self.hash_results_scroll, "File con hash uguale")
         self.create_table_header(self.hash_results_scroll)
         self.populate_section(self.hash_results_scroll, dup_hash_files, bg_color=("#ffedd5", "#7c2d12"), text_color=("#ea580c", "#fb923c"))
 
@@ -3879,7 +3820,7 @@ class DatariumApp(ctk.CTk):
     def _render_content_compare(self, dup_content_files):
         self.hash_progress_bar.set(1.0)
         self.hash_status_lbl.configure(text=f"✓ Completato: {len(self.last_hash_results)} file elaborati, contenuto verificato")
-        self.create_section_header(self.hash_results_scroll, "📦 File con hash uguale e contenuto uguale")
+        self.create_section_header(self.hash_results_scroll, "File con hash uguale e contenuto uguale")
         self.create_table_header(self.hash_results_scroll)
         self.populate_section(self.hash_results_scroll, dup_content_files, bg_color=("#ffedd5", "#7c2d12"), text_color=("#ea580c", "#fb923c"))
 
@@ -3888,8 +3829,8 @@ class DatariumApp(ctk.CTk):
         n_ok, n_diff = len(comp["identical"]), len(comp["different"])
         n_a, n_b, n_mv = len(comp["only_a"]), len(comp["only_b"]), len(comp["moved"])
         all_ok = not (n_diff or n_a or n_b or n_mv)
-        self.create_section_header(self.hash_results_scroll, "⚖️ Confronto Cartella 1 ↔ Cartella 2")
-        verdict = "✅ Le due cartelle sono IDENTICHE" if all_ok else "⚠️ Le due cartelle NON coincidono"
+        self.create_section_header(self.hash_results_scroll, "Confronto Cartella 1 ↔ Cartella 2")
+        verdict = "Le due cartelle sono IDENTICHE" if all_ok else "Le due cartelle NON coincidono"
         ctk.CTkLabel(self.hash_results_scroll, text=verdict, font=ctk.CTkFont(size=16, weight="bold"),
                      text_color=ergo.SUCCESS if all_ok else ergo.ERROR).pack(anchor="w", padx=10, pady=(2, 2))
         ctk.CTkLabel(self.hash_results_scroll,
@@ -3913,9 +3854,9 @@ class DatariumApp(ctk.CTk):
 
         red = ("#fee2e2", "#7f1d1d")
         amber = ("#ffedd5", "#7c2d12")
-        _rows(f"❌ Contenuto DIVERSO ({n_diff})", comp["different"], red)
-        _rows(f"⚠️ Solo in Cartella 1 ({n_a})", comp["only_a"], amber, "manca in Cartella 2")
-        _rows(f"⚠️ Solo in Cartella 2 ({n_b})", comp["only_b"], amber, "manca in Cartella 1")
+        _rows(f"Contenuto DIVERSO ({n_diff})", comp["different"], red)
+        _rows(f"Solo in Cartella 1 ({n_a})", comp["only_a"], amber, "manca in Cartella 2")
+        _rows(f"Solo in Cartella 2 ({n_b})", comp["only_b"], amber, "manca in Cartella 1")
         _rows(f"↔️ Stesso contenuto, percorso diverso ({n_mv})", comp["moved"], amber)
 
     def copy_to_clipboard(self, text):
@@ -3962,82 +3903,39 @@ class DatariumApp(ctk.CTk):
 
         self.autotag_views = {}
 
-        # 1. AUTOTAG HOME (Drawing 1)
-        v_home = ctk.CTkFrame(self.autotag_master_frame, fg_color="transparent")
-        self.autotag_views["Home"] = v_home
-
-        ctk.CTkLabel(v_home, text="Auto Tagging intelligente", font=ctk.CTkFont(size=28, weight="bold")).pack(anchor="w", pady=(0, 20))
-        
-        recent_box = ctk.CTkFrame(v_home, corner_radius=15, border_width=1, border_color=("gray85", "gray15"))
-        recent_box.pack(fill="both", expand=True, padx=5, pady=5)
-        
-        # Il vecchio testo prometteva "progetti recenti" che non comparivano mai: ora la
-        # schermata dice cosa succede davvero (conformita' alle aspettative).
-        ctk.CTkLabel(recent_box, text="Album intelligenti", font=ctk.CTkFont(size=18, weight="bold")).pack(anchor="w", padx=30, pady=(30, 5))
-        ctk.CTkLabel(recent_box, text="Datarium guarda foto e video, li raggruppa per soggetto e ti propone gli album: puoi rinominarli prima di crearli.\n"
-                                      "Gli album sono COPIE: i file originali non vengono spostati né modificati.",
-                     text_color=ergo.MUTED, justify="left", wraplength=640).pack(anchor="w", padx=30)
-
-        # Center Crea Album button
-        btn_crea = ctk.CTkButton(recent_box, text="➕ Crea Album", font=ctk.CTkFont(size=16, weight="bold"), width=220, height=55, corner_radius=10, command=lambda: self.show_autotag_subpage("Config"))
-        btn_crea.place(relx=0.5, rely=0.55, anchor="center")
-
-        # 2. AUTOTAG CONFIG (Drawing 3)
+        # 1. Scelta delle cartelle (la vecchia pagina iniziale aveva un solo pulsante che portava qui)
         v_config = ctk.CTkFrame(self.autotag_master_frame, fg_color="transparent")
         self.autotag_views["Config"] = v_config
+        self._page_header(v_config, "Crea album", "Datarium guarda foto e video, li raggruppa per soggetto e ti propone gli album. "
+                                                  "Gli album sono copie: gli originali non vengono spostati né modificati.")
+        foot = ctk.CTkFrame(v_config, fg_color="transparent")
+        foot.pack(side="bottom", fill="x", pady=(10, 0))
+        self.btn_confirm_at = ctk.CTkButton(foot, text="Analizza e proponi album", width=230, height=38, font=ctk.CTkFont(weight="bold"),
+                                            command=self.run_autotag_analysis)
+        self.btn_confirm_at.pack(side="right")
+        ctk.CTkLabel(foot, text="Prima di crearli puoi cambiare i nomi.", text_color=ergo.MUTED, font=ctk.CTkFont(size=12)).pack(side="right", padx=12)
+        area = ctk.CTkScrollableFrame(v_config, fg_color="transparent", corner_radius=0)
+        area.pack(fill="both", expand=True)
 
-        ctk.CTkLabel(v_config, text="Configura Nuovo Album", font=ctk.CTkFont(size=28, weight="bold")).pack(anchor="w", pady=(0, 20))
-
-        cfg_box = ctk.CTkFrame(v_config, width=700, height=520, corner_radius=15, border_width=1, border_color=("gray85", "gray15"))
-        cfg_box.pack(pady=5)
-        cfg_box.pack_propagate(False)
-
-        # Inputs grid
-        g = ctk.CTkFrame(cfg_box, fg_color="transparent")
-        g.pack(fill="x", padx=40, pady=(40, 10))
-        g.columnconfigure(1, weight=1)
-
-        # Row 1: Cartella Foto
-        ctk.CTkLabel(g, text="Cartella Foto:", font=ctk.CTkFont(weight="bold", size=13)).grid(row=0, column=0, sticky="w", pady=15)
-        self.ent_at_src = ctk.CTkEntry(g, textvariable=self.autotag_source_folder, font=ctk.CTkFont(size=12), height=35)
-        self.ent_at_src.grid(row=0, column=1, padx=(15, 10), sticky="ew")
-        ctk.CTkButton(g, text="📂", width=45, height=35, command=self.pick_autotag_source).grid(row=0, column=2)
-
-        # Row 2: Cartella Destinazione
-        ctk.CTkLabel(g, text="Cartella Destinazione:", font=ctk.CTkFont(weight="bold", size=13)).grid(row=1, column=0, sticky="w", pady=15)
-        self.ent_at_dst = ctk.CTkEntry(g, textvariable=self.autotag_dest_folder, font=ctk.CTkFont(size=12), height=35)
-        self.ent_at_dst.grid(row=1, column=1, padx=(15, 10), sticky="ew")
-        ctk.CTkButton(g, text="📂", width=45, height=35, command=self.pick_autotag_dest).grid(row=1, column=2)
-
-        # Checkboxes
-        chk_frame = ctk.CTkFrame(cfg_box, fg_color="transparent")
-        chk_frame.pack(fill="x", padx=40, pady=10)
-
-        self.chk_ai_scan = ctk.CTkCheckBox(chk_frame, text="Accetta che l'AI scansioni le foto e i video", variable=self.autotag_accept_ai, font=ctk.CTkFont(size=13))
-        self.chk_ai_scan.pack(anchor="w", pady=8)
-
-        self.chk_at_rename = ctk.CTkCheckBox(chk_frame, text="Rinomina e organizza in Album", variable=self.autotag_rename, font=ctk.CTkFont(size=13))
-        self.chk_at_rename.pack(anchor="w", pady=8)
-
-        self.chk_at_xmp = ctk.CTkCheckBox(chk_frame, text="Scrivi l'album come parola chiave XMP (Lightroom, Bridge)", variable=self.autotag_write_xmp, font=ctk.CTkFont(size=13))
-        self.chk_at_xmp.pack(anchor="w", pady=8)
+        c = self._card(area, "Cartelle")
+        self.ent_at_src = self._path_row(c, "Foto e video", self.autotag_source_folder, self.pick_autotag_source)
+        self.ent_at_dst = self._path_row(c, "Crea gli album in", self.autotag_dest_folder, self.pick_autotag_dest)
+        c = self._card(area, "Opzioni")
+        self.chk_ai_scan = ctk.CTkCheckBox(c, text="Fai guardare i file all'AI (tutto resta su questo computer)", variable=self.autotag_accept_ai)
+        self.chk_at_rename = ctk.CTkCheckBox(c, text="Aggiungi il nome dell'album al nome dei file", variable=self.autotag_rename)
+        self.chk_at_xmp = ctk.CTkCheckBox(c, text="Scrivi l'album come parola chiave (Lightroom, Bridge)", variable=self.autotag_write_xmp)
+        for cb in (self.chk_ai_scan, self.chk_at_rename, self.chk_at_xmp):
+            cb.pack(anchor="w", pady=5)
         ergo.tooltip(self.chk_at_xmp, "Nelle copie JPEG la parola chiave viene incorporata; per i RAW si crea un file .xmp accanto.\n"
                                       "Gli originali non vengono mai modificati.")
 
-        # Actions
-        act_frame = ctk.CTkFrame(cfg_box, fg_color="transparent")
-        act_frame.pack(fill="x", side="bottom", padx=40, pady=35)
-        ctk.CTkButton(act_frame, text="Annulla", fg_color="transparent", border_width=1, width=120, height=40, command=lambda: self.show_autotag_subpage("Home")).pack(side="left")
-        self.btn_confirm_at = ctk.CTkButton(act_frame, text="Conferma", width=140, height=40, font=ctk.CTkFont(weight="bold"), command=self.run_autotag_analysis)
-        self.btn_confirm_at.pack(side="right")
-
-        # 3. AUTOTAG RESULTS / ALBUM (Drawing 2)
+        # 2. Album proposti
         v_results = ctk.CTkFrame(self.autotag_master_frame, fg_color="transparent")
         self.autotag_views["Album"] = v_results
 
-        ctk.CTkLabel(v_results, text="I tuoi Album Intelligenti", font=ctk.CTkFont(size=28, weight="bold")).pack(anchor="w", pady=(0, 20))
+        self._page_header(v_results, "Album proposti", "Cambia i nomi che non ti convincono, poi crea gli album.")
         
-        self.autotag_album_scroll = ctk.CTkScrollableFrame(v_results, fg_color=("gray95", "gray10"))
+        self.autotag_album_scroll = ctk.CTkScrollableFrame(v_results, fg_color=brand.SURFACE)
         self.autotag_album_scroll.pack(fill="both", expand=True, padx=5, pady=5)
 
         res_foot = ctk.CTkFrame(v_results, fg_color="transparent")
@@ -4046,8 +3944,7 @@ class DatariumApp(ctk.CTk):
         self.btn_save_albums = ctk.CTkButton(res_foot, text="Crea gli album", width=180, font=ctk.CTkFont(weight="bold"), command=self.rename_and_create_albums)
         self.btn_save_albums.pack(side="right")
 
-        # Start on Home view
-        self.show_autotag_subpage("Home")
+        self.show_autotag_subpage("Config")
 
     def show_autotag_subpage(self, name):
         for v in self.autotag_views.values():
@@ -4081,7 +3978,7 @@ class DatariumApp(ctk.CTk):
             messagebox.showwarning("Selezione Mancante", "Seleziona entrambe le cartelle per procedere.")
             return
 
-        self.btn_confirm_at.configure(state="disabled", text="⚡ Scansione...")
+        self.btn_confirm_at.configure(state="disabled", text="Leggo i file…")
         self.is_scanning = True
         self.set_sidebar_state("disabled")
 
@@ -4094,12 +3991,12 @@ class DatariumApp(ctk.CTk):
                 
                 # Pre-caricamento del modello AI se necessario
                 if self.autotag_accept_ai.get() and not self.is_ai_loaded:
-                    self.after(0, lambda: self.btn_confirm_at.configure(text="🧠 Caricamento AI..."))
+                    self.after(0, lambda: self.btn_confirm_at.configure(text="Preparo l'AI…"))
                     success, err = self.ai.download_model_if_needed(vision_mode=True, progress_callback=None)
                     if success:
                         self.is_ai_loaded = True
                 
-                self.after(0, lambda: self.btn_confirm_at.configure(text="⚡ Scansione..."))
+                self.after(0, lambda: self.btn_confirm_at.configure(text="Leggo i file…"))
                 valid_files = []
                 for root, _, files in os.walk(src):
                     for f in files:
@@ -4108,7 +4005,7 @@ class DatariumApp(ctk.CTk):
                             valid_files.append(os.path.join(root, f))
 
                 if not valid_files:
-                    self.after(0, lambda: self.btn_confirm_at.configure(state="normal", text="Conferma"))
+                    self.after(0, lambda: self.btn_confirm_at.configure(state="normal", text="Analizza e proponi album"))
                     self.after(0, lambda: self.show_autotag_subpage("Config"))
                     from tkinter import messagebox
                     self.after(0, lambda: messagebox.showinfo("Nessun file", "Nessun file leggibile (foto, video o documenti) trovato nella cartella selezionata."))
@@ -4149,7 +4046,7 @@ class DatariumApp(ctk.CTk):
                                 contexts[futs[fut]] = fut.result()
                             except Exception:
                                 contexts[futs[fut]] = ""
-                            _tick("👁️ Analisi")
+                            _tick("Analisi")
                 for p in media_files:
                     try:
                         # Il modello vision e' gia' caricato sopra: extract_context descrive anche i
@@ -4157,7 +4054,7 @@ class DatariumApp(ctk.CTk):
                         contexts[p] = self.ai.extract_context(p)
                     except Exception:
                         contexts[p] = ""
-                    _tick("👁️ Analisi")
+                    _tick("Analisi")
 
                 albums = {}
                 album_cache = {}
@@ -4178,7 +4075,7 @@ class DatariumApp(ctk.CTk):
                         albums.setdefault(album_name, []).append(path)
                     except Exception:
                         albums.setdefault("Ricordi", []).append(path)
-                    _tick("🏷️ Tag")
+                    _tick("Tag")
 
                 self.current_albums = albums
 
@@ -4194,7 +4091,7 @@ class DatariumApp(ctk.CTk):
 
                     self._render_album_grid()
 
-                    self.btn_confirm_at.configure(state="normal", text="Conferma")
+                    self.btn_confirm_at.configure(state="normal", text="Analizza e proponi album")
                     self.show_autotag_subpage("Album")
 
                 self.after(0, update_album_ui)
@@ -4214,7 +4111,7 @@ class DatariumApp(ctk.CTk):
         grid_f.columnconfigure((0, 1, 2), weight=1, minsize=220)
 
         for idx, (album, files) in enumerate(self.current_albums.items()):
-            card = ctk.CTkFrame(grid_f, corner_radius=12, border_width=1, border_color=("gray85", "gray20"))
+            card = ctk.CTkFrame(grid_f, corner_radius=12, border_width=1, border_color=brand.BORDER)
             card.grid(row=idx // 3, column=idx % 3, padx=12, pady=12, sticky="nsew")
 
             # Carica anteprima copertina dell'album
@@ -4234,15 +4131,15 @@ class DatariumApp(ctk.CTk):
             if preview_img:
                 lbl_icon = ctk.CTkLabel(card, text="", image=preview_img)
             else:
-                lbl_icon = ctk.CTkLabel(card, text="📁", font=ctk.CTkFont(size=52))
+                lbl_icon = ctk.CTkLabel(card, text="", image=ui_icons.icon("album", 52, brand.BORDER_STRONG))
             lbl_icon.pack(pady=(20, 5))
 
-            lbl_name = ctk.CTkLabel(card, text=f"Album {album}", font=ctk.CTkFont(size=14, weight="bold"))
+            lbl_name = ctk.CTkLabel(card, text=album.replace("_", " "), font=ctk.CTkFont(size=14, weight="bold"), wraplength=170)
             lbl_name.pack(padx=10)
 
-            ctk.CTkLabel(card, text=f"{len(files)} elementi", font=ctk.CTkFont(size=12), text_color=ergo.MUTED).pack(pady=(2, 10))
+            ctk.CTkLabel(card, text=preview_gallery.files_label(len(files)), font=ctk.CTkFont(size=12), text_color=ergo.MUTED).pack(pady=(2, 10))
 
-            btn_edit = ctk.CTkButton(card, text="Personalizza Nome", height=30, fg_color="transparent", border_width=1, font=ctk.CTkFont(size=12), command=lambda a=album: self.edit_album_name(a))
+            btn_edit = ctk.CTkButton(card, text="Cambia nome", height=30, fg_color="transparent", border_width=1, font=ctk.CTkFont(size=12), command=lambda a=album: self.edit_album_name(a))
             btn_edit.pack(pady=(0, 20), padx=15, fill="x")
 
     def edit_album_name(self, old_name):
@@ -4321,7 +4218,7 @@ class DatariumApp(ctk.CTk):
                                                f"{total - len(failed)} file copiati, {len(failed)} non copiati:\n{details}")
                     else:
                         ergo.toast(self, f"Album creati: {total} file copiati in {len(final_albums)} album")
-                    self.show_autotag_subpage("Home")
+                    self.show_autotag_subpage("Config")
                 self.after(0, finish)
 
         threading.Thread(target=copy_bg, daemon=True).start()
@@ -4337,109 +4234,82 @@ class DatariumApp(ctk.CTk):
         v_home = ctk.CTkFrame(self.offload_master_frame, fg_color="transparent")
         self.offload_views["OffloadHome"] = v_home
 
-        ctk.CTkLabel(v_home, text="Offload & Backup Sicuro SSD", font=ctk.CTkFont(size=28, weight="bold")).pack(anchor="w", pady=(0, 20))
+        self._page_header(v_home, "Copia sicura", "Copia una scheda o un disco su una o più destinazioni e ricontrolla ogni file (offload). Alla fine trovi un report.")
+        foot = ctk.CTkFrame(v_home, fg_color="transparent")
+        foot.pack(side="bottom", fill="x", pady=(10, 0))
+        ctk.CTkButton(foot, text="Avvia la copia", height=38, width=170, font=ctk.CTkFont(weight="bold"), command=self.run_offload_process).pack(side="right")
+        ctk.CTkLabel(foot, text="La sorgente viene solo letta.", text_color=ergo.MUTED, font=ctk.CTkFont(size=12)).pack(side="right", padx=12)
+        cfg_box = ctk.CTkScrollableFrame(v_home, fg_color="transparent", corner_radius=0)
+        cfg_box.pack(fill="both", expand=True)
 
-        cfg_box = ctk.CTkScrollableFrame(v_home, corner_radius=15, border_width=1, border_color=("gray85", "gray15"))
-        cfg_box.pack(fill="both", expand=True, padx=5, pady=5)
-
-        ctk.CTkLabel(cfg_box, text="Configura Backup e Verifica MHL", font=ctk.CTkFont(size=18, weight="bold")).pack(anchor="w", padx=30, pady=(20, 5))
-        ctk.CTkLabel(cfg_box, text="Copia i file multimediali dalle tue SSD/Card verso più volumi simultaneamente, verificando l'integrità byte-a-byte.", text_color=ergo.MUTED, font=ctk.CTkFont(size=12)).pack(anchor="w", padx=30, pady=(0, 20))
-
-        # Inputs grid
-        g = ctk.CTkFrame(cfg_box, fg_color="transparent")
-        g.pack(fill="x", padx=30, pady=10)
-        g.columnconfigure(1, weight=1)
-
-        # Row 1: Sorgente
-        ctk.CTkLabel(g, text="Cartella Sorgente (SSD/Card):", font=ctk.CTkFont(weight="bold", size=13)).grid(row=0, column=0, sticky="w", pady=12)
-        self.ent_off_src = ctk.CTkEntry(g, textvariable=self.offload_source_folder, font=ctk.CTkFont(size=12), height=35)
-        self.ent_off_src.grid(row=0, column=1, padx=(15, 10), sticky="ew")
-        ctk.CTkButton(g, text="📂", width=45, height=35, command=self.pick_offload_source).grid(row=0, column=2)
-
-        # Row 2: dynamic list of destinations
-        ctk.CTkLabel(g, text="Cartelle di Destinazione:", font=ctk.CTkFont(weight="bold", size=13)).grid(row=1, column=0, sticky="nw", pady=12)
-        
-        self.dest_list_frame = ctk.CTkFrame(g, fg_color="transparent")
-        self.dest_list_frame.grid(row=1, column=1, columnspan=2, padx=(15, 0), sticky="ew", pady=12)
-        
+        c = self._card(cfg_box, "Da dove a dove")
+        self.ent_off_src = self._path_row(c, "Copia da", self.offload_source_folder, self.pick_offload_source)
+        dest = ctk.CTkFrame(c, fg_color="transparent")
+        dest.pack(fill="x", pady=5)
+        dest.columnconfigure(1, weight=1)
+        ctk.CTkLabel(dest, text="Copia in", width=150, anchor="w").grid(row=0, column=0, sticky="nw", pady=4)
+        self.dest_list_frame = ctk.CTkFrame(dest, fg_color="transparent")
+        self.dest_list_frame.grid(row=0, column=1, sticky="ew")
         self.offload_destinations = []
         self.render_offload_destinations_ui()
 
-        # Settings
-        ctk.CTkLabel(g, text="Algoritmo Verifica:", font=ctk.CTkFont(weight="bold", size=13)).grid(row=3, column=0, sticky="w", pady=12)
-        self.opt_off_algo = ctk.CTkOptionMenu(g, variable=self.offload_algo, values=["xxHash64", "SHA-256", "MD5", "Solo Dimensione"], height=35)
-        self.opt_off_algo.grid(row=3, column=1, columnspan=2, padx=(15, 0), sticky="w")
+        # Preset: salva/richiama al volo destinazioni + controllo + sottocartella scelti.
+        row = ctk.CTkFrame(c, fg_color="transparent")
+        row.pack(fill="x", pady=(8, 0))
+        ctk.CTkLabel(row, text="Preset", width=150, anchor="w").pack(side="left")
+        self.opt_off_preset = ctk.CTkOptionMenu(row, variable=self.offload_selected_preset, values=["-"], height=34, width=200, command=self._apply_offload_preset)
+        self.opt_off_preset.pack(side="left")
+        self._secondary(row, "Salva queste scelte", self._save_offload_preset, width=150).pack(side="left", padx=10)
+        self._refresh_offload_presets_ui()
 
-        ctk.CTkLabel(g, text="ID Report:", font=ctk.CTkFont(weight="bold", size=13)).grid(row=4, column=0, sticky="w", pady=12)
-        self.ent_off_id = ctk.CTkEntry(g, textvariable=self.offload_report_id, font=ctk.CTkFont(size=12), height=35)
-        self.ent_off_id.grid(row=4, column=1, columnspan=2, padx=(15, 0), sticky="w", ipadx=100)
+        c = self._card(cfg_box, "Al termine")
+        ctk.CTkCheckBox(c, text="Espelli la sorgente (per esempio la scheda della fotocamera)", variable=self.offload_eject_source).pack(anchor="w", pady=5)
+        ctk.CTkCheckBox(c, text="Spegni il PC (hai 60 secondi per annullare)", variable=self.offload_shutdown_after).pack(anchor="w", pady=5)
 
-        # Naming destinazione configurabile: schema per generare una sottocartella nella
-        # destinazione invece di mirror-are sempre e solo il path relativo della sorgente
-        # (gap rispetto a ShotPut Pro individuato confrontando le due app).
-        ctk.CTkLabel(g, text="Sottocartella Destinazione:", font=ctk.CTkFont(weight="bold", size=13)).grid(row=5, column=0, sticky="w", pady=12)
-        naming_row = ctk.CTkFrame(g, fg_color="transparent")
-        naming_row.grid(row=5, column=1, columnspan=2, padx=(15, 0), sticky="ew")
+        c, self._open_offload_options = self._disclosure(cfg_box, "Opzioni di copia")
+
+        def option(label):
+            line = ctk.CTkFrame(c, fg_color="transparent")
+            line.pack(fill="x", pady=5)
+            ctk.CTkLabel(line, text=label, width=150, anchor="w").pack(side="left")
+            return line
+        self.opt_off_algo = ctk.CTkOptionMenu(option("Controllo dei file"), variable=self.offload_algo,
+                                              values=["xxHash64", "SHA-256", "MD5", "Solo Dimensione"], height=34, width=210)
+        self.opt_off_algo.pack(side="left")
+        # Sottocartella nella destinazione, invece di ricopiare solo la struttura della sorgente
+        naming_row = option("Sottocartella")
         self.opt_off_naming = ctk.CTkOptionMenu(
             naming_row, variable=self.offload_naming_scheme,
             values=["Nessuna (mirror sorgente)", "Data odierna", "Nome sorgente", "Numerazione automatica", "Personalizzato"],
-            height=35, width=210, command=lambda _v: self._update_naming_prefix_visibility()
-        )
+            height=34, width=210, command=lambda _v: self._update_naming_prefix_visibility())
         self.opt_off_naming.pack(side="left")
-        self.ent_off_naming_prefix = ctk.CTkEntry(naming_row, textvariable=self.offload_naming_prefix, placeholder_text="Prefisso (es. Offload)", height=35, width=180)
+        self.ent_off_naming_prefix = ctk.CTkEntry(naming_row, textvariable=self.offload_naming_prefix, placeholder_text="Prefisso (es. Offload)", height=34, width=160)
         self.ent_off_naming_prefix.pack(side="left", padx=(10, 0))
         self._update_naming_prefix_visibility()
+        self.ent_off_id = ctk.CTkEntry(option("Codice del report"), textvariable=self.offload_report_id, height=34, width=210)
+        self.ent_off_id.pack(side="left")
+        ctk.CTkCheckBox(c, text="Crea anche copie leggere dei video (proxy)", variable=self.offload_make_proxy).pack(anchor="w", pady=(8, 0))
 
-        # Preset: salva/richiama al volo destinazioni + algoritmo + naming scelti.
-        ctk.CTkLabel(g, text="Preset:", font=ctk.CTkFont(weight="bold", size=13)).grid(row=6, column=0, sticky="w", pady=12)
-        preset_row = ctk.CTkFrame(g, fg_color="transparent")
-        preset_row.grid(row=6, column=1, columnspan=2, padx=(15, 0), sticky="ew")
-        self.opt_off_preset = ctk.CTkOptionMenu(preset_row, variable=self.offload_selected_preset, values=["-"], height=35, width=210, command=self._apply_offload_preset)
-        self.opt_off_preset.pack(side="left")
-        ctk.CTkButton(preset_row, text="💾 Salva come preset", width=170, height=35, command=self._save_offload_preset).pack(side="left", padx=(10, 0))
-        self._refresh_offload_presets_ui()
-
-        # --- Sezione Metadati Produzione (stile Silverstack) ---
-        meta_header = ctk.CTkFrame(cfg_box, fg_color="transparent")
-        meta_header.pack(fill="x", padx=30, pady=(20, 0))
-        ctk.CTkLabel(meta_header, text="🎬 Metadati Produzione", font=ctk.CTkFont(size=16, weight="bold")).pack(side="left")
-        ctk.CTkLabel(meta_header, text="(opzionali - inclusi nel report MHL)", font=ctk.CTkFont(size=12, slant="italic"), text_color=ergo.MUTED).pack(side="left", padx=10)
-
-        meta_grid = ctk.CTkFrame(cfg_box, fg_color="transparent")
-        meta_grid.pack(fill="x", padx=30, pady=(5, 0))
-        for _c in range(3):
-            meta_grid.columnconfigure(_c * 2 + 1, weight=1)
-
+        # --- Metadati di produzione (stile Silverstack) ---
+        c, _ = self._disclosure(cfg_box, "Dati di produzione per il report")
+        meta_grid = ctk.CTkFrame(c, fg_color="transparent")
+        meta_grid.pack(fill="x")
+        for col in range(3):
+            meta_grid.columnconfigure(col, weight=1, uniform="meta")
         for idx, (key, label) in enumerate(self.offload_meta_fields):
-            r = idx // 3
-            c = (idx % 3) * 2
-            ctk.CTkLabel(meta_grid, text=f"{label}:", font=ctk.CTkFont(size=12)).grid(row=r, column=c, sticky="w", padx=(0, 6), pady=5)
-            ctk.CTkEntry(meta_grid, textvariable=self.offload_meta_vars[key], height=30).grid(row=r, column=c + 1, sticky="ew", padx=(0, 15), pady=5)
-
-        notes_row = ctk.CTkFrame(cfg_box, fg_color="transparent")
-        notes_row.pack(fill="x", padx=30, pady=(8, 0))
-        ctk.CTkLabel(notes_row, text="Note:", font=ctk.CTkFont(size=12)).pack(anchor="w")
-        self.offload_notes_text = ctk.CTkTextbox(notes_row, height=60)
-        self.offload_notes_text.pack(fill="x", pady=(2, 0))
-
-        # Opzione proxy video (ffmpeg)
-        ctk.CTkCheckBox(cfg_box, text="Genera proxy video (ffmpeg) durante l'offload", variable=self.offload_make_proxy).pack(anchor="w", padx=30, pady=(14, 0))
-
-        # Opzioni di fine lavoro: espulsione sorgente e spegnimento PC. Il sistema resta
-        # comunque sveglio per TUTTA la copia (vedi SleepInhibitor in offload_bg) a
-        # prescindere da queste due, altrimenti bloccare lo schermo (es. Touch ID su Mac)
-        # durante una copia lunga la interrompe a metà.
-        ctk.CTkCheckBox(cfg_box, text="Espelli la sorgente al termine (es. SD card della camera)", variable=self.offload_eject_source).pack(anchor="w", padx=30, pady=(10, 0))
-        ctk.CTkCheckBox(cfg_box, text="Spegni il PC al termine (annullabile, 60s di margine)", variable=self.offload_shutdown_after).pack(anchor="w", padx=30, pady=(6, 0))
-
-        # Action Button
-        ctk.CTkButton(cfg_box, text="⚡ Avvia Offload & Genera Report", height=50, width=320, font=ctk.CTkFont(weight="bold", size=15), corner_radius=10, command=self.run_offload_process).pack(pady=30)
+            cell = ctk.CTkFrame(meta_grid, fg_color="transparent")
+            cell.grid(row=idx // 3, column=idx % 3, sticky="ew", padx=(0, 10), pady=4)
+            ctk.CTkLabel(cell, text=label, font=ctk.CTkFont(size=12), height=18).pack(anchor="w")
+            ctk.CTkEntry(cell, textvariable=self.offload_meta_vars[key], height=32).pack(fill="x")
+        ctk.CTkLabel(c, text="Note", font=ctk.CTkFont(size=12)).pack(anchor="w", pady=(6, 0))
+        self.offload_notes_text = ctk.CTkTextbox(c, height=60)
+        self.offload_notes_text.pack(fill="x", padx=(0, 10))
 
         # 2. OFFLOAD RESULTS PAGE
         v_results = ctk.CTkFrame(self.offload_master_frame, fg_color="transparent")
         self.offload_views["OffloadResults"] = v_results
 
-        ctk.CTkLabel(v_results, text="Stato Offload SSD", font=ctk.CTkFont(size=28, weight="bold")).pack(anchor="w", pady=(0, 20))
+        self._page_header(v_results, "Copia sicura", "Non scollegare i dischi finché la copia non è finita.")
 
         self.offload_status_lbl = ctk.CTkLabel(v_results, text="Inizializzazione...", font=ctk.CTkFont(size=16, weight="bold"))
         self.offload_status_lbl.pack(pady=10)
@@ -4455,15 +4325,15 @@ class DatariumApp(ctk.CTk):
         self.offload_log_text.pack(fill="x", padx=5, pady=(0, 5))
         self.offload_log_text.configure(state="disabled")
 
-        self.offload_results_scroll = ctk.CTkScrollableFrame(v_results, fg_color=("gray95", "gray10"))
+        self.offload_results_scroll = ctk.CTkScrollableFrame(v_results, fg_color=brand.SURFACE)
         self.offload_results_scroll.pack(fill="both", expand=True, padx=5, pady=5)
 
         res_foot = ctk.CTkFrame(v_results, fg_color="transparent")
         res_foot.pack(fill="x", side="bottom", pady=(15, 0))
         
-        ctk.CTkButton(res_foot, text="Nuovo Offload", fg_color="transparent", text_color=("gray10", "gray90"), border_width=1, width=120, command=lambda: self.show_offload_subpage("OffloadHome")).pack(side="left")
+        ctk.CTkButton(res_foot, text="Nuova copia", fg_color="transparent", text_color=brand.TEXT, border_width=1, width=120, command=lambda: self.show_offload_subpage("OffloadHome")).pack(side="left")
         
-        self.btn_open_report = ctk.CTkButton(res_foot, text="📄 Apri Report PDF", width=220, font=ctk.CTkFont(weight="bold"), state="disabled", command=self.open_generated_report)
+        self.btn_open_report = ctk.CTkButton(res_foot, text="Apri report PDF", width=220, font=ctk.CTkFont(weight="bold"), state="disabled", command=self.open_generated_report)
         self.btn_open_report.pack(side="right")
 
         # Start on Home
@@ -4491,22 +4361,21 @@ class DatariumApp(ctk.CTk):
         for w in self.dest_list_frame.winfo_children():
             w.destroy()
             
-        if not self.offload_destinations:
-            lbl_empty = ctk.CTkLabel(self.dest_list_frame, text="Nessuna destinazione aggiunta. Clicca Aggiungi per inserire una cartella.", text_color=ergo.MUTED, font=ctk.CTkFont(size=12, slant="italic"))
-            lbl_empty.pack(anchor="w", pady=5)
-        else:
+        if self.offload_destinations:
             for idx, path in enumerate(self.offload_destinations):
-                row = ctk.CTkFrame(self.dest_list_frame, fg_color=("gray90", "gray15"), corner_radius=6)
+                row = ctk.CTkFrame(self.dest_list_frame, fg_color=brand.SURFACE_RAISED, corner_radius=6)
                 row.pack(fill="x", pady=2)
                 
                 lbl = ctk.CTkLabel(row, text=path, font=ctk.CTkFont(size=12), anchor="w", justify="left")
                 lbl.pack(side="left", padx=10, fill="x", expand=True, pady=5)
                 
-                btn_del = ctk.CTkButton(row, text="❌", width=30, height=25, fg_color="transparent", text_color=ergo.ERROR, hover_color=("gray80", "gray25"), font=ctk.CTkFont(size=12, weight="bold"), command=lambda i=idx: self.remove_offload_destination(i))
+                btn_del = ctk.CTkButton(row, text="", image=ui_icons.icon("close", 14), width=30, height=26, fg_color="transparent",
+                                        hover_color=brand.BORDER, command=lambda i=idx: self.remove_offload_destination(i))
                 btn_del.pack(side="right", padx=5)
-                
-        btn_add = ctk.CTkButton(self.dest_list_frame, text="➕ Aggiungi Destinazione", height=30, width=180, font=ctk.CTkFont(size=12, weight="bold"), command=self.add_offload_destination)
-        btn_add.pack(anchor="w", pady=(10, 5))
+                ergo.tooltip(btn_del, "Togli questa destinazione")
+
+        self._secondary(self.dest_list_frame, "Aggiungi destinazione" if not self.offload_destinations else "Aggiungi un'altra destinazione",
+                        self.add_offload_destination, icon="plus", width=190).pack(anchor="w", pady=(4, 0))
 
     def add_offload_destination(self):
         folder = filedialog.askdirectory(title="Seleziona Cartella di Destinazione")
@@ -4611,6 +4480,7 @@ class DatariumApp(ctk.CTk):
         self.offload_naming_scheme.set(preset.get("naming_scheme", "Nessuna (mirror sorgente)"))
         self.offload_naming_prefix.set(preset.get("naming_prefix", ""))
         self.offload_make_proxy.set(preset.get("make_proxy", False))
+        self._open_offload_options()      # le scelte del preset devono vedersi
         self._update_naming_prefix_visibility()
 
     PROXY_VIDEO_EXTS = ('.mp4', '.mov', '.avi', '.mkv', '.m4v', '.mxf', '.mpg', '.mpeg', '.mts', '.m2ts', '.wmv')
@@ -4683,7 +4553,7 @@ class DatariumApp(ctk.CTk):
                         files_to_copy.append({"name": f, "path": p, "rel": rel})
 
                 if not files_to_copy:
-                    self.after(0, lambda: self.offload_status_lbl.configure(text="❌ Nessun file trovato nella sorgente.", text_color=ergo.ERROR))
+                    self.after(0, lambda: self.offload_status_lbl.configure(text="Nessun file trovato nella sorgente.", text_color=ergo.ERROR))
                     return
 
                 total_files = len(files_to_copy)
@@ -4707,7 +4577,7 @@ class DatariumApp(ctk.CTk):
                     msg = "Spazio insufficiente su: " + ", ".join(
                         f"{os.path.basename(x[0]) or x[0]} ({self.format_file_size(x[1])} liberi / {self.format_file_size(total_bytes)} necessari)"
                         for x in low_space)
-                    self.after(0, lambda m=msg: self.offload_status_lbl.configure(text="❌ " + m, text_color=ergo.ERROR))
+                    self.after(0, lambda m=msg: self.offload_status_lbl.configure(text="" + m, text_color=ergo.ERROR))
                     return
 
                 processed_files = 0
@@ -4787,7 +4657,7 @@ class DatariumApp(ctk.CTk):
                         alt_algo = None if algo == "Solo Dimensione" else ("SHA-256" if algo == "xxHash64" else "MD5")
                         algos_list = [algo] if alt_algo is None else [algo, alt_algo]
                         self.after(0, lambda name=it["name"]: self.offload_status_lbl.configure(text=f"Copia e checksum: {name}..."))
-                        self.after(0, lambda name=it["name"], s=sz_str, n=_idx + 1, t=total_files: self._offload_log(f"▶ [{n}/{t}] {name} ({s})"))
+                        self.after(0, lambda name=it["name"], s=sz_str, n=_idx + 1, t=total_files: self._offload_log(f"[{n}/{t}] {name} ({s})"))
 
                         target_paths = []
                         for d in dests:
@@ -4990,12 +4860,12 @@ class DatariumApp(ctk.CTk):
 
                 if checksum_mismatches or write_failures:
                     self.send_local_notification(
-                        "Datarium - Offload con errori",
+                        "Datarium - Copia con errori",
                         f"{len(checksum_mismatches) + len(write_failures)} file su {len(results)} non verificati. Controlla il report."
                     )
                 else:
                     self.send_local_notification(
-                        "Datarium - Offload Completato",
+                        "Datarium - Copia completata",
                         f"{len(results)} file copiati e verificati con successo su {len(dests)} destinazione/i."
                     )
 
@@ -5020,24 +4890,24 @@ class DatariumApp(ctk.CTk):
                 def render_results_ui():
                     if checksum_mismatches:
                         self.offload_status_lbl.configure(
-                            text=f"⚠ Incongruenza di checksum su {len(checksum_mismatches)} file: il contenuto copiato "
+                            text=f"Incongruenza di checksum su {len(checksum_mismatches)} file: il contenuto copiato "
                                  f"NON corrisponde al sorgente. Controlla il report prima di considerare il backup valido.",
                             text_color=ergo.ERROR
                         )
                     elif write_failures:
                         self.offload_status_lbl.configure(
-                            text=f"⚠ Offload completato con {len(write_failures)} errori di scrittura. Controlla il report.",
+                            text=f"Copia finita con {len(write_failures)} errori di scrittura. Controlla il report.",
                             text_color=ergo.WARNING
                         )
                     else:
-                        self.offload_status_lbl.configure(text="✓ Offload completato con successo, checksum verificato su ogni file.", text_color=ergo.SUCCESS)
+                        self.offload_status_lbl.configure(text="✓ Copia completata: ogni file è stato ricontrollato.", text_color=ergo.SUCCESS)
                     self.btn_open_report.configure(state="normal")
 
                     for res in results:
                         row = ctk.CTkFrame(self.offload_results_scroll, fg_color="transparent")
                         row.pack(fill="x", pady=2)
 
-                        icon = "✓" if res["status"] == "Verified" else ("⚠" if res.get("fail_reason") == "checksum" else "❌")
+                        icon = "✓" if res["status"] == "Verified" else "✗"
                         icon_color = ergo.SUCCESS if res["status"] == "Verified" else ergo.ERROR
                         lbl_icon = ctk.CTkLabel(row, text=icon, text_color=icon_color, font=ctk.CTkFont(size=14, weight="bold"))
                         lbl_icon.pack(side="left", padx=10)
@@ -5096,7 +4966,7 @@ class DatariumApp(ctk.CTk):
 
         threading.Thread(target=offload_bg, daemon=True).start()
 
-    def _show_shutdown_countdown(self, headline="Offload completato."):
+    def _show_shutdown_countdown(self, headline="Copia completata."):
         """Popup non bloccante con pulsante per annullare lo spegnimento automatico
         programmato a fine Offload (margine di 60s prima che avvenga davvero)."""
         from tkinter import messagebox
@@ -5120,17 +4990,21 @@ class DatariumApp(ctk.CTk):
 
     # ==================== SINCRONIZZA DISCHI (stile FreeFileSync) ====================
     SYNC_COLORS = {
-        "only_a": ("#dbeafe", "#1e3a5f"),
-        "only_b": ("#dcfce7", "#14532d"),
-        "different": ("#fef3c7", "#78350f"),
-        "identical": ("gray92", "gray17"),
+        # sfondi tenui: il colore forte e' solo sul pulsante dell'azione
+        "only_a": ("#eff6ff", "#101a2b"),
+        "only_b": ("#f0fdf4", "#0e1f18"),
+        "different": ("#fffbeb", "#241a0d"),
+        "moved": ("#f5f3ff", "#1b1629"),
+        "identical": brand.SURFACE_RAISED,
     }
     SYNC_ACTION_LOOK = {
-        "a2b": ("▶", "#2563eb"),
-        "b2a": ("◀", "#16a34a"),
-        "skip": ("⏸", "#6b7280"),
-        "del_a": ("🗑 A", "#dc2626"),
-        "del_b": ("🗑 B", "#dc2626"),
+        "a2b": ("A → B", "#2563eb"),
+        "b2a": ("A ← B", "#16a34a"),
+        "skip": ("Salta", "#6b7280"),
+        "del_a": ("Elimina A", "#dc2626"),
+        "del_b": ("Elimina B", "#dc2626"),
+        "mv_a": ("Sposta A", "#7c3aed"),
+        "mv_b": ("Sposta B", "#7c3aed"),
     }
     SYNC_MAX_ROWS = 400
 
@@ -5138,9 +5012,9 @@ class DatariumApp(ctk.CTk):
         page = ctk.CTkFrame(self.content_container, fg_color="transparent")
         self.pages["Sync"] = page
 
-        ctk.CTkLabel(page, text="Sincronizza Dischi", font=ctk.CTkFont(size=28, weight="bold")).pack(anchor="w", pady=(0, 2))
-        ctk.CTkLabel(page, text="Confronta due dischi o cartelle, controlla l'anteprima e sincronizza. Niente viene cancellato davvero: i file eliminati o sostituiti vanno nella cartella _Datarium_Sync_Cestino del disco e si possono recuperare.",
-                     text_color=ergo.MUTED, font=ctk.CTkFont(size=12), wraplength=820, justify="left").pack(anchor="w", pady=(0, 8))
+        ctk.CTkLabel(page, text="Sincronizza dischi", font=ctk.CTkFont(size=22, weight="bold")).pack(anchor="w", pady=(0, 2))
+        ctk.CTkLabel(page, text="Confronta due dischi, guarda le differenze e poi sincronizza. I file tolti o sostituiti vanno nella cartella _Datarium_Sync_Cestino, da cui puoi recuperarli.",
+                     text_color=ergo.MUTED, font=ctk.CTkFont(size=12), wraplength=640, justify="left").pack(anchor="w", pady=(0, 8))
 
         top = ctk.CTkFrame(page, corner_radius=10)
         top.pack(fill="x", pady=(0, 6))
@@ -5152,28 +5026,28 @@ class DatariumApp(ctk.CTk):
             row = ctk.CTkFrame(cell, fg_color="transparent")
             row.pack(fill="x")
             ctk.CTkEntry(row, textvariable=var, placeholder_text="Scegli cartella o disco...").pack(side="left", fill="x", expand=True, padx=(0, 6))
-            ctk.CTkButton(row, text="📂", width=40, command=lambda v=var: self._sync_pick(v)).pack(side="left")
+            self._secondary(row, "", lambda v=var: self._sync_pick(v), icon="folder", width=40, height=28).pack(side="left")
 
         mrow = ctk.CTkFrame(top, fg_color="transparent")
         mrow.grid(row=1, column=0, columnspan=2, sticky="ew", padx=12, pady=(2, 10))
         ctk.CTkLabel(mrow, text="Modalità:", font=ctk.CTkFont(weight="bold")).pack(side="left")
         import disk_sync
-        ctk.CTkOptionMenu(mrow, values=list(disk_sync.MODES.keys()), variable=self.sync_mode_var, width=330,
+        ctk.CTkOptionMenu(mrow, values=list(disk_sync.MODES.keys()), variable=self.sync_mode_var, width=300,
                           command=lambda _v: self._sync_apply_mode()).pack(side="left", padx=(8, 18))
         ctk.CTkLabel(mrow, text="Escludi:", font=ctk.CTkFont(weight="bold")).pack(side="left")
-        ctk.CTkEntry(mrow, textvariable=self.sync_exclude, width=230, placeholder_text="es. *.tmp, Proxies, Cache").pack(side="left", padx=8)
+        ctk.CTkEntry(mrow, textvariable=self.sync_exclude, width=130, placeholder_text="es. *.tmp, Proxies, Cache").pack(side="left", padx=8, fill="x", expand=True)
 
         opts = ctk.CTkFrame(page, fg_color="transparent")
         opts.pack(fill="x", pady=(0, 4))
-        self.btn_sync_scan = ctk.CTkButton(opts, text="🔍 Confronta", width=130, height=34, font=ctk.CTkFont(weight="bold"), command=self.sync_scan)
+        self.btn_sync_scan = ctk.CTkButton(opts, text="Confronta", width=130, height=34, font=ctk.CTkFont(weight="bold"), command=self.sync_scan)
         self.btn_sync_scan.pack(side="left")
-        ctk.CTkCheckBox(opts, text="Approfondito (hash di tutto)", variable=self.sync_deep).pack(side="left", padx=(14, 0))
+        ctk.CTkCheckBox(opts, text="Leggi tutto il contenuto (più lento)", variable=self.sync_deep).pack(side="left", padx=(14, 0))
         ctk.CTkCheckBox(opts, text="Verifica dopo la copia", variable=self.sync_verify).pack(side="left", padx=(14, 0))
 
         flt = ctk.CTkFrame(page, fg_color="transparent")
         flt.pack(fill="x", pady=(0, 4))
         ctk.CTkLabel(flt, text="Mostra:", font=ctk.CTkFont(size=12)).pack(side="left")
-        for key, text in (("only_a", "Solo in A"), ("only_b", "Solo in B"), ("different", "Diversi"), ("identical", "Identici")):
+        for key, text in (("only_a", "Solo in A"), ("only_b", "Solo in B"), ("different", "Diversi"), ("moved", "Spostati"), ("identical", "Identici")):
             ctk.CTkCheckBox(flt, text=text, variable=self.sync_show[key], width=20, command=self._sync_render).pack(side="left", padx=(10, 0))
 
         self.sync_status_lbl = ctk.CTkLabel(page, text="Scegli i due dischi e premi Confronta.", font=ctk.CTkFont(size=13, weight="bold"), anchor="w")
@@ -5182,26 +5056,26 @@ class DatariumApp(ctk.CTk):
         self.sync_progress.pack(fill="x", pady=(2, 6))
         self.sync_progress.set(0)
 
-        hdr = ctk.CTkFrame(page, fg_color=("gray85", "gray20"), corner_radius=6)
+        hdr = ctk.CTkFrame(page, fg_color=brand.SURFACE_RAISED, corner_radius=6)
         hdr.pack(fill="x")
         hdr.columnconfigure(0, weight=1, uniform="s")
         hdr.columnconfigure(2, weight=1, uniform="s")
         ctk.CTkLabel(hdr, text="DISCO A", font=ctk.CTkFont(weight="bold"), anchor="w").grid(row=0, column=0, sticky="ew", padx=6, pady=4)
-        ctk.CTkLabel(hdr, text="Azione", width=70, font=ctk.CTkFont(size=12)).grid(row=0, column=1)
+        ctk.CTkLabel(hdr, text="Azione", width=88, font=ctk.CTkFont(size=12)).grid(row=0, column=1)
         ctk.CTkLabel(hdr, text="DISCO B", font=ctk.CTkFont(weight="bold"), anchor="w").grid(row=0, column=2, sticky="ew", padx=6, pady=4)
 
-        self.sync_scroll = ctk.CTkScrollableFrame(page, fg_color=("gray95", "gray10"))
-        self.sync_scroll.pack(fill="both", expand=True, pady=(2, 6))
-
         bot = ctk.CTkFrame(page, fg_color="transparent")
-        bot.pack(fill="x")
-        self.btn_sync_go = ctk.CTkButton(bot, text="⚡ Sincronizza", height=42, width=190, font=ctk.CTkFont(weight="bold", size=14), state="disabled", command=self.sync_apply)
-        self.btn_sync_go.pack(side="left")
-        self.sync_summary_lbl = ctk.CTkLabel(page, text="Premi 🔍 Confronta per analizzare i due dischi.", font=ctk.CTkFont(size=12), anchor="w", justify="left", wraplength=780)
-        self.sync_summary_lbl.pack(fill="x", pady=(0, 4), before=bot)
-        for txt_, dir_ in (("Tutto A ▶ B", "a2b"), ("Tutto B ▶ A", "b2a"), ("Ripristina", "reset")):
+        bot.pack(side="bottom", fill="x")
+        self.btn_sync_go = ctk.CTkButton(bot, text="Sincronizza", height=38, width=160, font=ctk.CTkFont(weight="bold", size=14), state="disabled", command=self.sync_apply)
+        self.btn_sync_go.pack(side="right")
+        self.sync_summary_lbl = ctk.CTkLabel(page, text="Premi Confronta per analizzare i due dischi.", font=ctk.CTkFont(size=12), anchor="w", justify="left", wraplength=780)
+        self.sync_summary_lbl.pack(side="bottom", fill="x", pady=(0, 4))
+        for txt_, dir_ in (("Tutto A → B", "a2b"), ("Tutto B → A", "b2a"), ("Ripristina", "reset")):
             ctk.CTkButton(bot, text=txt_, width=110, height=32, fg_color="transparent", border_width=1,
-                          text_color=("gray10", "gray90"), command=lambda d=dir_: self._sync_bulk(d)).pack(side="left", padx=(8, 0))
+                          text_color=brand.TEXT, command=lambda d=dir_: self._sync_bulk(d)).pack(side="left", padx=(0, 8))
+
+        self.sync_scroll = ctk.CTkScrollableFrame(page, fg_color=brand.SURFACE)
+        self.sync_scroll.pack(fill="both", expand=True, pady=(2, 6))
 
     def _sync_pick(self, var):
         folder = filedialog.askdirectory(title="Seleziona disco o cartella")
@@ -5218,7 +5092,7 @@ class DatariumApp(ctk.CTk):
 
     def _sync_status(self, text, progress=None):
         def _u():
-            self.sync_status_lbl.configure(text=text, text_color=("gray10", "gray90"))
+            self.sync_status_lbl.configure(text=text, text_color=brand.TEXT)
             if progress is not None:
                 self.sync_progress.set(progress)
         self.after(0, _u)
@@ -5273,7 +5147,7 @@ class DatariumApp(ctk.CTk):
         self._sync_render()
 
     def _sync_counts(self):
-        c = {"only_a": 0, "only_b": 0, "different": 0, "identical": 0}
+        c = {"only_a": 0, "only_b": 0, "different": 0, "moved": 0, "identical": 0}
         for r in self.sync_rows:
             c[r["status"]] += 1
         return c
@@ -5281,26 +5155,28 @@ class DatariumApp(ctk.CTk):
     def _sync_refresh_summary(self):
         import disk_sync
         s = disk_sync.summarize(self.sync_rows)
-        n = s["a2b"] + s["b2a"] + s["del"]
+        n = s["a2b"] + s["b2a"] + s["del"] + s["mv"]
         parts = []
         if s["a2b"]:
-            parts.append(f"▶ {s['a2b']} A→B")
+            parts.append(f"{s['a2b']} da A a B")
         if s["b2a"]:
-            parts.append(f"◀ {s['b2a']} B→A")
+            parts.append(f"{s['b2a']} da B ad A")
         if s["del"]:
-            parts.append(f"🗑 {s['del']} nel cestino")
+            parts.append(f"{s['del']} nel cestino")
+        if s["mv"]:
+            parts.append(f"{s['mv']} spostati (senza ricopiarli)")
         if parts:
             txt = " · ".join(parts)
         elif not self.sync_rows:
-            txt = "Premi 🔍 Confronta per analizzare i due dischi."
+            txt = "Premi Confronta per analizzare i due dischi."
         else:
             c = self._sync_counts()
-            diffs = c["only_a"] + c["only_b"] + c["different"]
+            diffs = c["only_a"] + c["only_b"] + c["different"] + c["moved"]
             if diffs == 0:
                 txt = "Nulla da sincronizzare: i due dischi sono identici."
             else:
                 txt = (f"Nessuna azione selezionata per le {diffs} differenze, quindi «Sincronizza» resta spento. "
-                       "Cambia modalità, usa «Tutto A ▶ B» / «Tutto B ▶ A», oppure clicca ⏸ sulle righe per scegliere cosa copiare.")
+                       "Cambia modalità, usa «Tutto A → B» / «Tutto B → A», oppure clicca «Salta» sulle righe per scegliere cosa copiare.")
         if n:
             txt += f"  ({disk_sync.fmt_size(s['bytes'])} da copiare"
             txt += f", {s['overwrite']} sostituzioni)" if s["overwrite"] else ")"
@@ -5315,12 +5191,13 @@ class DatariumApp(ctk.CTk):
         if not self.sync_rows:
             self._sync_refresh_summary()
             return
-        if not (c["only_a"] or c["only_b"] or c["different"]):
-            self.sync_status_lbl.configure(text=f"✅ I due dischi sono identici ({c['identical']} file).", text_color=ergo.SUCCESS)
+        if not (c["only_a"] or c["only_b"] or c["different"] or c["moved"]):
+            self.sync_status_lbl.configure(text=f"I due dischi sono identici ({c['identical']} file).", text_color=ergo.SUCCESS)
         else:
             self.sync_status_lbl.configure(
-                text=f"{c['only_a']} solo in A · {c['only_b']} solo in B · {c['different']} diversi · {c['identical']} identici",
-                text_color=("gray10", "gray90"))
+                text=f"{c['only_a']} solo in A · {c['only_b']} solo in B · {c['different']} diversi · "
+                     + (f"{c['moved']} spostati/rinominati · " if c["moved"] else "") + f"{c['identical']} identici",
+                text_color=brand.TEXT)
 
         shown = [r for r in self.sync_rows if self.sync_show[r["status"]].get()]
         mode = self._sync_mode()
@@ -5332,7 +5209,8 @@ class DatariumApp(ctk.CTk):
 
             def _side(info, col):
                 if info:
-                    txt, sub = r["rel"], f"{disk_sync.fmt_size(info[0])} · {disk_sync.fmt_date(info[1])}"
+                    txt = r.get("rel_b", r["rel"]) if col == 2 else r["rel"]
+                    sub = f"{disk_sync.fmt_size(info[0])} · {disk_sync.fmt_date(info[1])}"
                 else:
                     txt, sub = "— manca —", ""
                 ctk.CTkLabel(row, text=txt, font=ctk.CTkFont(size=12, weight="bold" if info else "normal"),
@@ -5343,11 +5221,11 @@ class DatariumApp(ctk.CTk):
 
             if r["status"] != "identical":
                 sym, col = self.SYNC_ACTION_LOOK[r["action"]]
-                btn = ctk.CTkButton(row, text=sym, width=58, height=28, fg_color=col, hover_color=col, text_color="#ffffff", font=ctk.CTkFont(size=13, weight="bold"))
+                btn = ctk.CTkButton(row, text=sym, width=88, height=28, fg_color=col, hover_color=col, text_color="#ffffff", font=ctk.CTkFont(size=13, weight="bold"))
                 btn.configure(command=lambda rr=r, b=btn: self._sync_cycle_action(rr, b))
                 btn.grid(row=0, column=1, rowspan=2, padx=6)
             else:
-                ctk.CTkLabel(row, text="=", width=58, font=ctk.CTkFont(size=16, weight="bold")).grid(row=0, column=1, rowspan=2, padx=6)
+                ctk.CTkLabel(row, text="=", width=88, font=ctk.CTkFont(size=16, weight="bold")).grid(row=0, column=1, rowspan=2, padx=6)
 
         if len(shown) > self.SYNC_MAX_ROWS:
             ctk.CTkLabel(self.sync_scroll, text=f"... e altri {len(shown) - self.SYNC_MAX_ROWS} file non mostrati (la sincronizzazione li include comunque).",
@@ -5364,7 +5242,9 @@ class DatariumApp(ctk.CTk):
             return
         for r in self.sync_rows:
             st = r["status"]
-            if direction == "a2b":
+            if st == disk_sync.MOVED:
+                r["action"] = disk_sync.MV_B if direction == "a2b" else disk_sync.MV_A
+            elif direction == "a2b":
                 r["action"] = disk_sync.A2B if st in (disk_sync.ONLY_A, disk_sync.DIFFERENT) else disk_sync.SKIP
             else:
                 r["action"] = disk_sync.B2A if st in (disk_sync.ONLY_B, disk_sync.DIFFERENT) else disk_sync.SKIP
@@ -5387,9 +5267,12 @@ class DatariumApp(ctk.CTk):
         import time
         a, b = self.sync_path_a.get().strip(), self.sync_path_b.get().strip()
         s = disk_sync.summarize(self.sync_rows)
-        if not (s["a2b"] or s["b2a"] or s["del"]):
+        if not (s["a2b"] or s["b2a"] or s["del"] or s["mv"]):
             return
-        msg = f"Eseguire la sincronizzazione?\n\n▶ {s['a2b']} file A → B\n◀ {s['b2a']} file B → A\n🗑 {s['del']} file spostati nel cestino\nDati da copiare: {disk_sync.fmt_size(s['bytes'])}"
+        msg = f"Eseguire la sincronizzazione?\n\n{s['a2b']} file A → B\n{s['b2a']} file B → A\n{s['del']} file spostati nel cestino"
+        if s["mv"]:
+            msg += f"\n{s['mv']} file rinominati/spostati al loro posto (senza ricopiarli)"
+        msg += f"\nDati da copiare: {disk_sync.fmt_size(s['bytes'])}"
         if s["overwrite"]:
             msg += f"\n\n{s['overwrite']} file esistono gia' con contenuto diverso: la versione attuale finira' nel cestino _Datarium_Sync_Cestino."
         if not messagebox.askyesno("Conferma sincronizzazione", msg):
@@ -5398,7 +5281,19 @@ class DatariumApp(ctk.CTk):
         verify = self.sync_verify.get()
         total_bytes = max(s["bytes"], 1)
         self._sync_set_busy(True)
-        state = {"bytes": 0, "start": time.time()}
+        state = {"bytes": 0, "start": time.time(), "renames": []}
+
+        def _renamed(old, new):
+            # cartella rinominata nel Finder / Esplora risorse durante la sync: Datarium la segue
+            state["renames"].append((old, new))
+
+            def _u():
+                for var in (self.sync_path_a, self.sync_path_b):
+                    cur = os.path.abspath(var.get().strip())
+                    upd = disk_sync.apply_rename(cur, old, new)
+                    if upd != cur:
+                        var.set(upd)
+            self.after(0, _u)
 
         def _cb(i, n_jobs, rel, n):
             state["bytes"] += n
@@ -5411,21 +5306,38 @@ class DatariumApp(ctk.CTk):
 
         def bg():
             try:
-                failed = disk_sync.execute(self.sync_rows, a, b, verify=verify, progress_cb=_cb)
-                self.after(0, lambda: self._sync_apply_done(failed))
+                failed = disk_sync.execute(self.sync_rows, a, b, verify=verify, progress_cb=_cb, on_rename=_renamed)
+                self.after(0, lambda: self._sync_apply_done(failed, state["renames"]))
+            except disk_sync.PathLost as e:
+                self.after(0, lambda p=e.path: self._sync_apply_done([], state["renames"], lost=p))
             except Exception as e:
                 self._sync_status(f"Errore durante la sincronizzazione: {e}")
                 self.after(0, lambda: self._sync_set_busy(False))
         threading.Thread(target=bg, daemon=True).start()
 
-    def _sync_apply_done(self, failed):
+    def _sync_apply_done(self, failed, renames=(), lost=None):
         from tkinter import messagebox
         self._sync_set_busy(False)
+        followed = ""
+        if renames:
+            names = ", ".join(f"«{os.path.basename(o)}» → «{os.path.basename(n)}»" for o, n in renames[:5])
+            what = "è stata rinominata una cartella" if len(renames) == 1 else f"sono state rinominate {len(renames)} cartelle"
+            followed = f"\n\nDurante la sincronizzazione {what} ({names}): Datarium l'ha seguita e ha continuato col nome nuovo."
+        if lost:
+            messagebox.showwarning(
+                "Sincronizzazione interrotta",
+                f"La cartella\n{lost}\nnon c'è più: è stata spostata su un altro disco, eliminata, oppure il disco è stato scollegato.\n\n"
+                "I file già copiati sono al sicuro. Rimetti la cartella al suo posto (o scegli di nuovo A e B), "
+                "premi Confronta e Sincronizza: ripartirà solo da quello che manca." + followed)
+            a, b = self.sync_path_a.get().strip(), self.sync_path_b.get().strip()
+            if os.path.isdir(a) and os.path.isdir(b):
+                self.sync_scan()
+            return
         if failed:
             details = "\n".join(f"- {rel}: {err}" for rel, err in failed[:10])
-            messagebox.showwarning("Sincronizzazione con errori", f"{len(failed)} operazioni fallite:\n{details}")
+            messagebox.showwarning("Sincronizzazione con errori", f"{len(failed)} operazioni fallite:\n{details}" + followed)
         else:
-            messagebox.showinfo("Sincronizzazione completata", "Fatto." + (" Copie verificate con hash." if self.sync_verify.get() else ""))
+            messagebox.showinfo("Sincronizzazione completata", "Fatto." + (" Copie verificate con hash." if self.sync_verify.get() else "") + followed)
         self.sync_scan()  # riconfronta: mostra lo stato reale dopo la sincronizzazione
 
 if __name__ == "__main__":

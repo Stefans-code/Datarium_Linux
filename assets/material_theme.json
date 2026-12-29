@@ -28,7 +28,7 @@
         ]
     },
     "CTkButton": {
-        "corner_radius": 20,
+        "corner_radius": 10,
         "border_width": 0,
         "fg_color": [
             "#c2410c",
@@ -200,27 +200,12 @@
         ]
     },
     "CTkOptionMenu": {
-        "corner_radius": 12,
-        "fg_color": [
-            "#c2410c",
-            "#ff5e1e"
-        ],
-        "button_color": [
-            "#9a3412",
-            "#ff7a45"
-        ],
-        "button_hover_color": [
-            "#7c2d12",
-            "#ff9466"
-        ],
-        "text_color": [
-            "#ffffff",
-            "#0a0a0a"
-        ],
-        "text_color_disabled": [
-            "#a8a29e",
-            "#4b5563"
-        ]
+        "corner_radius": 10,
+        "fg_color": ["#ece7de", "#1a1f2b"],
+        "button_color": ["#ece7de", "#1a1f2b"],
+        "button_hover_color": ["#e0d9cc", "#262c3b"],
+        "text_color": ["#14110f", "#f8fafc"],
+        "text_color_disabled": ["#a8a29e", "#4b5563"]
     },
     "CTkComboBox": {
         "corner_radius": 12,

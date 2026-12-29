@@ -220,9 +220,9 @@ class ReportGenerator:
                     )
                     preview_elem = f'<div class="preview-strip">{imgs}</div>'
                 else:
-                    preview_elem = '<div class="preview-placeholder">🎞️</div>'
+                    preview_elem = '<div class="preview-placeholder"></div>'
             else:
-                preview_elem = '<div class="preview-placeholder">🎞️</div>'
+                preview_elem = '<div class="preview-placeholder"></div>'
                 
             # Date
             created_str = it.get("created", "unknown")
@@ -578,7 +578,7 @@ class ReportGenerator:
                 </div>
             </div>
             <div>
-                <button class="btn btn-outline" onclick="window.print()">🖨️ Stampa / Salva come PDF</button>
+                <button class="btn btn-outline" onclick="window.print()">Stampa / Salva come PDF</button>
             </div>
         </div>
 
@@ -644,7 +644,7 @@ class ReportGenerator:
         </table>
 
         <div class="actions">
-            <button class="btn" onclick="window.print()">📥 Esporta Report PDF</button>
+            <button class="btn" onclick="window.print()">Esporta Report PDF</button>
         </div>
     </div>
 </body>

@@ -254,14 +254,14 @@ def bind_dialog_keys(dialog, on_ok=None, on_cancel=None):
 # Guida rapida (F1): scorciatoie + cosa fa ogni sezione (apprendibilita')
 # ---------------------------------------------------------------------------------------
 HELP_SECTIONS = [
-    ("Organizer", "Analizza una cartella con l'AI, propone una nuova struttura e la mostra in anteprima. "
+    ("Riordina cartella", "Analizza una cartella con l'AI, propone una nuova struttura e la mostra in anteprima. "
                   "Nulla viene spostato finche' non confermi; prima di applicare viene creato un backup ZIP."),
-    ("Auto Tag", "Raggruppa foto e video in album, con nomi proposti dall'AI che puoi modificare prima di crearli."),
-    ("Hash Check", "Calcola l'impronta dei file per trovare duplicati esatti o verificare che una copia sia identica."),
-    ("Offload", "Copia una scheda/SSD su uno o piu' dischi verificando ogni file con checksum, e genera un report."),
-    ("Sincronizza Dischi", "Confronta due dischi e mostra cosa manca o e' diverso. Nessuna modifica viene applicata "
+    ("Crea album", "Raggruppa foto e video in album, con nomi proposti dall'AI che puoi modificare prima di crearli."),
+    ("Verifica file", "Calcola l'impronta dei file per trovare duplicati esatti o verificare che una copia sia identica."),
+    ("Copia sicura", "Copia una scheda/SSD su uno o piu' dischi verificando ogni file con checksum, e genera un report."),
+    ("Sincronizza dischi", "Confronta due dischi e mostra cosa manca o e' diverso. Nessuna modifica viene applicata "
                            "senza la tua conferma finale."),
-    ("Selezione Foto", "Trova raffiche, quasi-doppioni e foto mosse e propone di tenere la migliore. Le scartate vengono "
+    ("Scegli le foto", "Trova raffiche, quasi-doppioni e foto mosse e propone di tenere la migliore. Le scartate vengono "
                        "spostate in una cartella a parte (mai cancellate) e lo spostamento si puo' annullare."),
     ("Persone", "Le persone che Datarium riconosce: rinominale, uniscile o eliminale. I volti sconosciuti vengono "
                 "raggruppati per somiglianza, cosi' si nominano tutti insieme. I dati restano solo su questo computer."),

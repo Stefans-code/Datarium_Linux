@@ -35,7 +35,7 @@ STAGE = os.path.join(ROOT, "build_src")
 CORE_MODULES = ["ai_engine.py", "license_manager.py", "face_memory.py", "report_generator.py"]
 # Moduli importati da main.py ma senza logica da proteggere: restano .py normali
 # nel bundle (PyInstaller li include comunque grazie agli --hidden-import).
-PLAIN_MODULES = ["disk_benchmark.py", "system_actions.py", "disk_sync.py", "ergonomics.py", "brand.py", "culling.py", "move_journal.py", "xmp_sidecar.py", "raw_preview.py", "ffmpeg_tools.py"]
+PLAIN_MODULES = ["disk_benchmark.py", "system_actions.py", "disk_sync.py", "ergonomics.py", "brand.py", "culling.py", "move_journal.py", "xmp_sidecar.py", "raw_preview.py", "ffmpeg_tools.py", "constellation.py", "folder_tidy.py", "preview_gallery.py", "ui_icons.py"]
 APP_SRC = "main.py"
 APP_DST = "datarium_app.py"
 
@@ -118,7 +118,7 @@ def main():
     # main.py -> datarium_app.py (diventa modulo compilato)
     shutil.copy2(os.path.join(ROOT, APP_SRC), os.path.join(STAGE, APP_DST))
     # Moduli plain (non cythonizzati, nessuna logica sensibile): vanno copiati
-    # comunque nello staging, perche' una volta che main.py e' compilato in .pyd/.so
+    # comunque nello staging, perche' una volta che main.py e' compilato in .pyd
     # PyInstaller non puo' piu' scoprirne gli import staticamente (per questo
     # servono anche gli --hidden-import qui sotto).
     for m in PLAIN_MODULES:
@@ -213,6 +213,10 @@ def main():
         "--hidden-import=xmp_sidecar",
         "--hidden-import=raw_preview",
         "--hidden-import=ffmpeg_tools",
+        "--hidden-import=constellation",
+        "--hidden-import=folder_tidy",
+        "--hidden-import=preview_gallery",
+        "--hidden-import=ui_icons",
         "--hidden-import=system_actions",
         "--hidden-import=PIL",
         "--hidden-import=pypdf",
@@ -248,6 +252,7 @@ def main():
     print("=== [4/4] Completato ===")
     print(f"Bundle protetto in: {os.path.join(ROOT, 'dist', 'Datarium')}")
     print("I moduli core sono binari compilati (.pyd/.so), non decompilabili.")
+
 
 def bundle_vulkan_loader(internal):
     """llama.cpp compilato con Vulkan e' collegato al loader Vulkan (vulkan-1.dll / libvulkan.so.1):

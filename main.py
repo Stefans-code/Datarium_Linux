@@ -57,6 +57,8 @@ import ffmpeg_tools
 import constellation
 import folder_tidy
 import ui_icons
+import shortcuts
+import disk_sync
 import preview_gallery
 
 # Unica fonte di verita' per la versione installata: usata sia nella UI che nel check
@@ -301,6 +303,8 @@ class DatariumApp(ctk.CTk):
         self.cull_vars = {}
         self.people_view = ctk.StringVar(value="known")
         self.organizer_keep_names = ctk.BooleanVar(value=True)
+        self.organizer_use_ai = ctk.BooleanVar(value=True)
+        self.organizer_skip_dup = ctk.BooleanVar(value=True)
 
         # Offload Feature State
         import datetime
@@ -365,6 +369,7 @@ class DatariumApp(ctk.CTk):
         self.proxy_resolution_var = ctk.StringVar(value=self.proxy_resolution)
         self.proxy_format_var = ctk.StringVar(value=self.proxy_format)
         self.use_custom_rules_var = ctk.BooleanVar(value=True)
+        self._restore_options()
 
         # UI Layout
         self.grid_columnconfigure(1, weight=1)
@@ -372,6 +377,7 @@ class DatariumApp(ctk.CTk):
 
         self.setup_sidebar()
         self.setup_main_content()
+        self._watch_options()
         self.setup_keyboard_shortcuts()
         # Chiudere la finestra durante una copia/analisi la interromperebbe a meta': chiedi prima.
         self.protocol("WM_DELETE_WINDOW", self.on_close_request)
@@ -395,6 +401,77 @@ class DatariumApp(ctk.CTk):
         os.makedirs(path, exist_ok=True)
         return os.path.join(path, "config.json")
 
+    # --- Scelte ricordate da un avvio all'altro. Gli stessi interruttori si trovano nella pagina
+    # della funzione e in Impostazioni: la variabile e' una sola, quindi restano sempre uguali.
+    NAMING_SCHEMES = ["Nessuna (mirror sorgente)", "Data odierna", "Nome sorgente", "Numerazione automatica", "Personalizzato"]
+    COPY_CHECKS = ["xxHash64", "SHA-256", "MD5", "Solo Dimensione"]
+    HASH_CHOICES = ["SHA-256", "MD5", "SHA-1", "xxHash64"]
+    # Spegnere il PC non c'e' di proposito: va scelto ogni volta, non deve succedere per dimenticanza.
+    REMEMBERED = ("organizer_use_ai", "organizer_keep_names", "organizer_skip_dup", "organizer_identify_people",
+                  "organizer_face_mode", "organizer_write_xmp", "use_custom_rules_var",
+                  "autotag_accept_ai", "autotag_rename", "autotag_write_xmp",
+                  "offload_algo", "offload_naming_scheme", "offload_naming_prefix", "offload_make_proxy", "offload_eject_source",
+                  "sync_mode_var", "sync_exclude", "sync_deep", "sync_verify",
+                  "selected_hash_algo", "hash_quick_mode", "highlight_dups", "compare_contents")
+
+    @staticmethod
+    def _safe_sync_modes():
+        """Le modalita' "Specchio" tolgono file da un disco: valgono per quella volta, non si ricordano."""
+        return [k for k, v in disk_sync.MODES.items() if not v.startswith("mirror")]
+
+    def _option_choices(self, name):
+        return {"organizer_face_mode": ["Chiedi subito", "Nomina dopo"], "offload_algo": self.COPY_CHECKS,
+                "offload_naming_scheme": self.NAMING_SCHEMES, "sync_mode_var": self._safe_sync_modes(),
+                "selected_hash_algo": [self.HASH_AUTO] + self.HASH_CHOICES}.get(name)
+
+    def _restore_options(self):
+        self._option_defaults = {n: getattr(self, n).get() for n in self.REMEMBERED}
+        for name, default in self._option_defaults.items():
+            value = self._saved_options.get(name, default)
+            choices = self._option_choices(name)
+            if type(value) is type(default) and (choices is None or value in choices):
+                getattr(self, name).set(value)
+
+    def _options_to_save(self):
+        out = {n: getattr(self, n).get() for n in self.REMEMBERED}
+        if out["sync_mode_var"] not in self._safe_sync_modes():
+            out["sync_mode_var"] = self._saved_options.get("sync_mode_var", self._option_defaults["sync_mode_var"])
+        self._saved_options = out
+        return out
+
+    def _watch_options(self):
+        self._options_job = None
+
+        def changed(*_):
+            if self._options_job is None:
+                self._options_job = self.after(400, self._options_changed)
+        for name in (*self.REMEMBERED, "scan_sidecars_var", "proxy_gen_var"):
+            getattr(self, name).trace_add("write", changed)
+        self._options_changed(save=False)
+
+    def _options_changed(self, save=True):
+        self._options_job = None
+        self._update_face_mode_visibility()
+        self._update_naming_prefix_visibility()
+        if self.highlight_dups.get() != bool(self.chk_compare.winfo_manager()):
+            self.toggle_compare_contents_visibility()
+        if save:
+            self.save_settings()
+
+    def reset_options(self):
+        from tkinter import messagebox
+        if not messagebox.askyesno("Valori iniziali", "Riporto le scelte di tutte le funzioni e le scorciatoie ai valori iniziali?\n\n"
+                                   "Licenza, regole, preset, persone e aspetto non cambiano."):
+            return
+        for name, value in self._option_defaults.items():
+            getattr(self, name).set(value)
+        self.scan_sidecars_var.set(True)
+        self.proxy_gen_var.set(False)
+        self.shortcuts = shortcuts.clean(None)
+        self._refresh_shortcut_hints()
+        self.save_settings()
+        ergo.toast(self, "Valori iniziali ripristinati", kind="info")
+
     def get_job_history_path(self):
         return os.path.join(os.path.dirname(self.get_config_path()), "job_history.json")
 
@@ -411,6 +488,8 @@ class DatariumApp(ctk.CTk):
         self.job_history_max = 50
         self.ui_scaling = 1.0
         self.appearance_pref = "Scuro"
+        self._saved_options = {}
+        self.shortcuts = shortcuts.clean(None)
 
         if os.path.exists(config_path):
             try:
@@ -428,6 +507,9 @@ class DatariumApp(ctk.CTk):
                         self.ui_scaling = min(max(float(data.get("ui_scaling", 1.0)), self.UI_SCALE_MIN), self.UI_SCALE_MAX)
                     except (TypeError, ValueError):
                         self.ui_scaling = 1.0
+                    if isinstance(data.get("options"), dict):
+                        self._saved_options = data["options"]
+                    self.shortcuts = shortcuts.clean(data.get("shortcuts"))
                     if data.get("appearance_mode") in ("Scuro", "Chiaro", "Sistema"):
                         self.appearance_pref = data["appearance_mode"]
             except Exception as e:
@@ -447,6 +529,8 @@ class DatariumApp(ctk.CTk):
             "job_history_max": self.job_history_max,
             "ui_scaling": self.ui_scaling,
             "appearance_mode": self.appearance_pref,
+            "options": self._options_to_save(),
+            "shortcuts": self.shortcuts,
         }
         try:
             with open(config_path, "w", encoding="utf-8") as f:
@@ -518,10 +602,10 @@ class DatariumApp(ctk.CTk):
         self.help_btn.grid(row=14, column=0, padx=12, pady=(4, 16), sticky="ew")
 
         # Tooltip con la scorciatoia: la navigazione rapida si scopre senza leggere la guida.
-        mod = self._shortcut_mod_label()
-        for (key, label), btn_name in zip(self.NAV_SHORTCUTS, ("btn_home", "btn_organizer", "btn_autotag", "btn_cull", "btn_people", "btn_offload", "btn_sync", "btn_hash")):
-            ergo.tooltip(getattr(self, btn_name), f"{label}  ({mod}+{key})")
-        ergo.tooltip(self.btn_settings, f"Impostazioni  ({mod}+,)")
+        self._nav_tips = {action: ergo.tooltip(getattr(self, btn), "") for action, btn in (
+            ("home", "btn_home"), ("organizer", "btn_organizer"), ("album", "btn_autotag"), ("cull", "btn_cull"), ("people", "btn_people"),
+            ("offload", "btn_offload"), ("sync", "btn_sync"), ("hash", "btn_hash"), ("settings", "btn_settings"))}
+        self._refresh_shortcut_hints()
 
     def setup_main_content(self):
         self.content_container = ctk.CTkFrame(self, fg_color="transparent")
@@ -697,13 +781,13 @@ class DatariumApp(ctk.CTk):
         self.no_files_lbl.pack()
 
         c = self._card(area, "Come riordinare")
-        self.check_ai = ctk.CTkCheckBox(c, text="Nomi e cartelle scelti dall'AI")
-        self.check_ai.pack(anchor="w", pady=5); self.check_ai.select()
+        self.check_ai = ctk.CTkCheckBox(c, text="Nomi e cartelle scelti dall'AI", variable=self.organizer_use_ai)
+        self.check_ai.pack(anchor="w", pady=5)
         ergo.tooltip(self.check_ai, "Se disattivato, i file vengono solo raccolti in Archivio (o smistati con le tue regole).")
         self.check_keep_names_cb = ctk.CTkCheckBox(c, text="Mantieni i nomi originali già chiari", variable=self.organizer_keep_names)
         self.check_keep_names_cb.pack(anchor="w", pady=5)
-        self.check_dup = ctk.CTkCheckBox(c, text="Salta i doppioni esatti")
-        self.check_dup.pack(anchor="w", pady=5); self.check_dup.select()
+        self.check_dup = ctk.CTkCheckBox(c, text="Salta i doppioni esatti", variable=self.organizer_skip_dup)
+        self.check_dup.pack(anchor="w", pady=5)
         ergo.tooltip(self.check_dup, "I file identici byte per byte vengono considerati una volta sola.")
         self.check_identify_people_cb = ctk.CTkCheckBox(c, text="Riconosci le persone", variable=self.organizer_identify_people,
                                                         command=self._update_face_mode_visibility)
@@ -814,13 +898,83 @@ class DatariumApp(ctk.CTk):
         self._set_apply_enabled(False)
 
     def init_settings_page(self):
-        page = ctk.CTkScrollableFrame(self.content_container, fg_color="transparent", label_text="", border_width=0, corner_radius=0)
+        page = ctk.CTkFrame(self.content_container, fg_color="transparent")
         self.pages["Settings"] = page
+        self._page_header(page, "Impostazioni", "Le scelte si salvano da sole e valgono anche nelle pagine delle funzioni.")
+        self.settings_seg = ctk.CTkSegmentedButton(page, values=list(self.SETTINGS_TABS), height=34, command=self.show_settings_tab)
+        self.settings_seg.pack(anchor="w", pady=(0, 14))
+        self.settings_tabs = {n: ctk.CTkScrollableFrame(page, fg_color="transparent", border_width=0, corner_radius=0) for n in self.SETTINGS_TABS}
+        tab_general, tab_sort, tab_copy, tab_keys, tab_pc = self.settings_tabs.values()
 
-        ctk.CTkLabel(page, text="Impostazioni", font=ctk.CTkFont(size=22, weight="bold")).pack(anchor="w", pady=(0, 20))
+        def checks(card, *rows):
+            for text, var in rows:
+                ctk.CTkCheckBox(card, text=text, variable=var).pack(anchor="w", pady=5)
+
+        def choice(card, label, var, values, width=260):
+            row = ctk.CTkFrame(card, fg_color="transparent")
+            row.pack(fill="x", pady=5)
+            ctk.CTkLabel(row, text=label, width=170, anchor="w").pack(side="left")
+            ctk.CTkOptionMenu(row, variable=var, values=values, width=width, height=34).pack(side="left")
+
+        def text_row(card, label, var, hint):
+            row = ctk.CTkFrame(card, fg_color="transparent")
+            row.pack(fill="x", pady=5)
+            ctk.CTkLabel(row, text=label, width=170, anchor="w").pack(side="left")
+            ctk.CTkEntry(row, textvariable=var, placeholder_text=hint, height=34, width=260).pack(side="left")
+
+        # --- Metti in ordine ---
+        c = self._card(tab_sort, "Riordina cartella")
+        checks(c, ("Nomi e cartelle scelti dall'AI", self.organizer_use_ai),
+               ("Mantieni i nomi originali già chiari", self.organizer_keep_names),
+               ("Salta i doppioni esatti", self.organizer_skip_dup),
+               ("Usa le mie regole", self.use_custom_rules_var),
+               ("Leggi le trascrizioni di Vocius", self.scan_sidecars_var),
+               ("Crea copie leggere dei video (proxy)", self.proxy_gen_var),
+               ("Scrivi parole chiave .xmp accanto ai RAW (Lightroom, Bridge)", self.organizer_write_xmp))
+        rules_slot = ctk.CTkFrame(tab_sort, fg_color="transparent", border_width=0)
+        rules_slot.pack(fill="x")
+        c = self._card(tab_sort, "Persone nelle foto", "I volti sono dati biometrici: restano solo su questo computer.")
+        checks(c, ("Riconosci le persone", self.organizer_identify_people))
+        choice(c, "Volti sconosciuti", self.organizer_face_mode, ["Chiedi subito", "Nomina dopo"])
+        c = self._card(tab_sort, "Crea album")
+        checks(c, ("Fai guardare i file all'AI (tutto resta su questo computer)", self.autotag_accept_ai),
+               ("Aggiungi il nome dell'album al nome dei file", self.autotag_rename),
+               ("Scrivi l'album come parola chiave (Lightroom, Bridge)", self.autotag_write_xmp))
+
+        # --- Copia e controlla ---
+        c = self._card(tab_copy, "Copia sicura")
+        choice(c, "Controllo dei file", self.offload_algo, self.COPY_CHECKS)
+        choice(c, "Sottocartella", self.offload_naming_scheme, self.NAMING_SCHEMES)
+        text_row(c, "Prefisso personalizzato", self.offload_naming_prefix, "es. Offload")
+        checks(c, ("Crea anche copie leggere dei video (proxy)", self.offload_make_proxy),
+               ("Espelli la sorgente al termine", self.offload_eject_source))
+        c = self._card(tab_copy, "Sincronizza dischi", "Le modalità «Specchio» tolgono file da un disco: si scelgono ogni volta nella pagina.")
+        choice(c, "Modalità di partenza", self.sync_mode_var, self._safe_sync_modes(), 330)
+        text_row(c, "File da escludere", self.sync_exclude, "es. *.tmp, Proxies, Cache")
+        checks(c, ("Leggi tutto il contenuto (più lento)", self.sync_deep), ("Verifica dopo la copia", self.sync_verify))
+        c = self._card(tab_copy, "Verifica file")
+        choice(c, "Tipo di impronta", self.selected_hash_algo, [self.HASH_AUTO] + self.HASH_CHOICES)
+        checks(c, ("Verifica rapida: legge solo 3 parti di ogni file, meno sicura", self.hash_quick_mode),
+               ("Evidenzia i file uguali", self.highlight_dups))
+
+        # --- Scorciatoie ---
+        c = self._card(tab_keys, "Scorciatoie da tastiera")
+        self.shortcut_msg_lbl = ctk.CTkLabel(c, text="", text_color=ergo.MUTED, justify="left", anchor="w", wraplength=560)
+        self.shortcut_msg_lbl.pack(anchor="w", pady=(0, 8))
+        self._shortcut_btns = {}
+        for action, label, _default in shortcuts.ACTIONS:
+            row = ctk.CTkFrame(c, fg_color="transparent")
+            row.pack(fill="x", pady=2)
+            ctk.CTkLabel(row, text=label, anchor="w").pack(side="left")
+            b = self._secondary(row, "", lambda a=action: self._start_capture(a), width=170, height=30)
+            b.pack(side="right")
+            self._shortcut_btns[action] = b
+        self._secondary(c, "Ripristina le scorciatoie iniziali", self._reset_shortcuts, width=230).pack(anchor="w", pady=(14, 0))
+        self._shortcut_msg("")
+        self._refresh_shortcut_hints()
 
         # Accessibilita' / ergonomia
-        acc_box = ctk.CTkFrame(page, corner_radius=10)
+        acc_box = ctk.CTkFrame(tab_general, corner_radius=12)
         acc_box.pack(fill="x", padx=10, pady=5)
         ctk.CTkLabel(acc_box, text="Accessibilità e visualizzazione", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=20, pady=(15, 5))
         acc_row = ctk.CTkFrame(acc_box, fg_color="transparent")
@@ -833,17 +987,11 @@ class DatariumApp(ctk.CTk):
             command=lambda v: self.change_ui_scaling(int(v.rstrip("%")) / 100 - self.ui_scaling))
         self.ui_scaling_menu.set(f"{int(round(self.ui_scaling * 100))}%")
         self.ui_scaling_menu.pack(side="left")
-        mod = self._shortcut_mod_label()
-        ctk.CTkLabel(
-            acc_box,
-            text=(f"Scorciatoie: {mod}+ + / {mod}+ - per ingrandire o ridurre, {mod}+0 per tornare al 100%. "
-                  "Tutti i comandi sono raggiungibili con Tab e attivabili con Spazio o Invio. "
-                  "Premi F1 per la guida completa."),
-            text_color=ergo.MUTED, wraplength=520, justify="left"
-        ).pack(anchor="w", padx=20, pady=(0, 15))
+        ctk.CTkLabel(acc_box, text="Tutti i comandi sono raggiungibili con Tab e attivabili con Spazio o Invio.",
+                     text_color=ergo.MUTED, wraplength=520, justify="left").pack(anchor="w", padx=20, pady=(0, 15))
 
         # Configurazione FFMPEG Box
-        ff_box = ctk.CTkFrame(page, corner_radius=10)
+        ff_box = ctk.CTkFrame(tab_copy, corner_radius=12)
         ff_box.pack(fill="x", padx=10, pady=5)
         ctk.CTkLabel(ff_box, text="Video", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=20, pady=(15, 5))
         
@@ -889,7 +1037,7 @@ class DatariumApp(ctk.CTk):
         self.proxy_format_menu.pack(side="left")
 
         # Custom Rules Box
-        rules_box = ctk.CTkFrame(page, corner_radius=10)
+        rules_box = ctk.CTkFrame(rules_slot, corner_radius=12)
         rules_box.pack(fill="x", padx=10, pady=5)
         ctk.CTkLabel(rules_box, text="Le tue regole", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=20, pady=(15, 5))
         
@@ -917,14 +1065,14 @@ class DatariumApp(ctk.CTk):
         self.render_rules_list()
 
         # Hardware status
-        hw_box = ctk.CTkFrame(page, corner_radius=10)
+        hw_box = ctk.CTkFrame(tab_pc, corner_radius=12)
         hw_box.pack(fill="x", padx=10, pady=5)
         ctk.CTkLabel(hw_box, text="Questo computer", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=20, pady=(15, 5))
         self.hw_info_lbl = ctk.CTkLabel(hw_box, text=f"{self.ai.hardware_info}", text_color=ergo.MUTED)
         self.hw_info_lbl.pack(anchor="w", padx=20, pady=(0, 15))
 
         # License
-        lic_box = ctk.CTkFrame(page, corner_radius=10)
+        lic_box = ctk.CTkFrame(tab_general, corner_radius=12)
         lic_box.pack(fill="x", padx=10, pady=5)
         ctk.CTkLabel(lic_box, text="Licenza", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=20, pady=(15, 5))
         
@@ -940,7 +1088,7 @@ class DatariumApp(ctk.CTk):
         self.lic_status_lbl.pack(anchor="w", padx=20, pady=(0, 15))
 
         # Updates
-        upd_box = ctk.CTkFrame(page, corner_radius=10)
+        upd_box = ctk.CTkFrame(tab_general, corner_radius=12)
         upd_box.pack(fill="x", padx=10, pady=5)
         ctk.CTkLabel(upd_box, text="Aggiornamenti", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=20, pady=(15, 5))
         ctk.CTkLabel(upd_box, text=f"Versione corrente: v{APP_VERSION}", text_color=ergo.MUTED).pack(anchor="w", padx=20)
@@ -954,7 +1102,7 @@ class DatariumApp(ctk.CTk):
         self.upd_status_lbl.pack(anchor="w", padx=20, pady=(0, 15))
 
         # Test velocità disco (diagnosi hardware vs software)
-        bench_box = ctk.CTkFrame(page, corner_radius=10)
+        bench_box = ctk.CTkFrame(tab_pc, corner_radius=12)
         bench_box.pack(fill="x", padx=10, pady=5)
         ctk.CTkLabel(bench_box, text="Test velocità disco", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=20, pady=(15, 5))
         ctk.CTkLabel(
@@ -1007,7 +1155,7 @@ class DatariumApp(ctk.CTk):
         self.bench_result_lbl.pack(anchor="w", padx=20, pady=(0, 15))
 
         # Disinstallazione / reset dati
-        uninstall_box = ctk.CTkFrame(page, corner_radius=10)
+        uninstall_box = ctk.CTkFrame(tab_pc, corner_radius=12)
         uninstall_box.pack(fill="x", padx=10, pady=5)
         ctk.CTkLabel(uninstall_box, text="Disinstallazione", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=20, pady=(15, 5))
         ctk.CTkLabel(
@@ -1020,10 +1168,25 @@ class DatariumApp(ctk.CTk):
             fg_color=brand.DANGER, hover_color=brand.DANGER_HOVER, text_color="#ffffff", command=self.full_uninstall
         ).pack(anchor="w", padx=20, pady=(0, 15))
 
+        c = self._card(tab_general, "Valori iniziali", "Riporta scelte e scorciatoie a come erano al primo avvio.")
+        self._secondary(c, "Ripristina i valori iniziali", self.reset_options, width=200).pack(anchor="w")
         # La licenza per prima: chi non l'ha ancora attivata viene portato qui.
-        for box in (lic_box, acc_box, rules_box, ff_box, upd_box, bench_box, hw_box, uninstall_box):
+        for box in (lic_box, acc_box, upd_box, c.master, rules_box, ff_box, hw_box, bench_box, uninstall_box):
             box.pack_forget()
-            box.pack(fill="x", padx=(0, 10), pady=(0, 12))
+            box.pack(fill="x", pady=(0, 12))
+        self.show_settings_tab("Generale")
+
+    SETTINGS_TABS = ("Generale", "Metti in ordine", "Copia e controlla", "Scorciatoie", "Computer")
+
+    def show_settings_tab(self, name):
+        if getattr(self, "_capture_action", None):
+            self._end_capture()
+        self.settings_seg.set(name)
+        for n, tab in self.settings_tabs.items():
+            if n == name:
+                tab.pack(fill="both", expand=True)
+            else:
+                tab.pack_forget()
 
     def _bench_canvas_bg(self):
         mode = 0 if ctk.get_appearance_mode() == "Light" else 1
@@ -1583,6 +1746,7 @@ class DatariumApp(ctk.CTk):
         self.is_licensed, self.license_status = self.license.verify_license()
         if not self.is_licensed and name not in ["Setup", "Settings"]:
             name = "Settings"
+            self.show_settings_tab("Generale")      # li' c'e' la licenza
             if hasattr(self, 'lic_status_lbl'):
                 self.lic_status_lbl.configure(text=f"Stato: {self.license_status} - Licenza necessaria per accedere ai servizi", text_color=ergo.ERROR)
 
@@ -1600,6 +1764,8 @@ class DatariumApp(ctk.CTk):
             self.refresh_people_page()
         if name == "OrganizerHome":
             self._refresh_org_undo_button()
+        if self._capture_action:
+            self._end_capture()
         for p in self.pages.values(): p.pack_forget()
         self.pages[name].pack(fill="both", expand=True)
         self._update_nav_active(name)
@@ -1636,49 +1802,98 @@ class DatariumApp(ctk.CTk):
 
     # --- ERGONOMIA: tastiera, zoom, guida, chiusura sicura ---
     UI_SCALE_MIN, UI_SCALE_MAX, UI_SCALE_STEP = 0.8, 1.6, 0.1
-    # stesso ordine del menu laterale
-    NAV_SHORTCUTS = [("1", "Home"), ("2", "Riordina cartella"), ("3", "Crea album"), ("4", "Scegli le foto"),
-                     ("5", "Persone"), ("6", "Copia sicura"), ("7", "Sincronizza dischi"), ("8", "Verifica file")]
+
+    def setup_keyboard_shortcuts(self):
+        self._capture_action = None
+        page = lambda name: (lambda: self.show_page(name))
+        go = {"home": page("Home"), "organizer": self.go_to_organizer, "album": page("AutoTag"), "cull": page("Cull"),
+              "people": page("People"), "offload": page("OffloadHome"), "sync": page("Sync"), "hash": page("HashHome"),
+              "settings": page("Settings")}
+        always = {"zoom_in": lambda: self.change_ui_scaling(+self.UI_SCALE_STEP), "zoom_out": lambda: self.change_ui_scaling(-self.UI_SCALE_STEP),
+                  "zoom_reset": lambda: self.change_ui_scaling(None), "help": self.show_help}
+
+        def on_key(event):
+            if self._capture_action:
+                return self._capture_key(event)
+            combo = shortcuts.combo_from_event(event.keysym, event.state)
+            action = combo and next((a for a, c in self.shortcuts.items() if c == combo), None)
+            if not action:
+                return None
+            if action in always:
+                always[action]()
+            # stessa regola dei pulsanti della sidebar: niente cambio pagina a lavoro in corso
+            elif not getattr(self, "is_scanning", False) and self.sidebar.winfo_ismapped():
+                go[action]()
+            return "break"
+        self.bind_all("<KeyPress>", on_key)
+
+    def _refresh_shortcut_hints(self):
+        """Riscrive le combinazioni ovunque compaiano: menu, pulsante della guida, Impostazioni."""
+        for action, tip in self._nav_tips.items():
+            combo = self.shortcuts[action]
+            tip.text = shortcuts.LABELS[action] + (f"  ({shortcuts.display(combo)})" if combo else "")
+        combo = self.shortcuts["help"]
+        self.help_btn.configure(text="Guida e scorciatoie" + (f" ({shortcuts.display(combo)})" if combo else ""))
+        for action, btn in getattr(self, "_shortcut_btns", {}).items():
+            btn.configure(text=shortcuts.display(self.shortcuts[action]), border_color=brand.BORDER_STRONG)
+
+    def _start_capture(self, action):
+        self._capture_action = action
+        self._refresh_shortcut_hints()
+        self._shortcut_btns[action].configure(text="Premi i tasti…", border_color=brand.ACCENT_TEXT)
+        self._shortcut_msg(f"Premi la nuova combinazione per «{shortcuts.LABELS[action]}». Esc annulla, Canc la toglie.")
+        self.focus_set()      # fuori dal pulsante, altrimenti Spazio e Invio lo premerebbero di nuovo
+
+    def _end_capture(self, message="", error=False):
+        self._capture_action = None
+        self._refresh_shortcut_hints()
+        self._shortcut_msg(message, error)
+
+    def _shortcut_msg(self, text, error=False):
+        self.shortcut_msg_lbl.configure(text=text or "Clicca una combinazione per cambiarla.", text_color=ergo.ERROR if error else ergo.MUTED)
+        if text and self.settings_tabs["Scorciatoie"]._parent_canvas.yview()[0] > 0:
+            ergo.toast(self, text, kind="error" if error else "info", duration_ms=4500)   # riga in alto fuori vista
+
+    def _capture_key(self, event):
+        action, key = self._capture_action, event.keysym
+        if shortcuts.is_modifier(key):
+            return "break"
+        if key == "Escape":
+            self._end_capture()
+        elif key in ("Delete", "BackSpace"):
+            self._set_shortcut(action, "")
+        else:
+            combo = shortcuts.combo_from_event(key, event.state)
+            if combo is None:
+                self._shortcut_msg(f"Usa {self._shortcut_mod_label()} con una lettera o un numero, oppure un tasto da F1 a F12. Esc annulla.", True)
+            else:
+                issue = shortcuts.problem(self.shortcuts, action, combo)
+                if issue:
+                    self._shortcut_msg(issue, True)      # resta in ascolto: si riprova subito
+                else:
+                    self._set_shortcut(action, combo)
+        return "break"
+
+    def _set_shortcut(self, action, combo):
+        self.shortcuts[action] = combo
+        self.save_settings()
+        self._end_capture(f"«{shortcuts.LABELS[action]}»: {shortcuts.display(combo)}." if combo else f"«{shortcuts.LABELS[action]}» non ha più una scorciatoia.")
+
+    def _reset_shortcuts(self):
+        self.shortcuts = shortcuts.clean(None)
+        self.save_settings()
+        self._end_capture("Scorciatoie iniziali ripristinate.")
 
     @staticmethod
     def _shortcut_mod_label():
         return "Cmd" if platform.system() == "Darwin" else "Ctrl"
 
-    def setup_keyboard_shortcuts(self):
-        mod = "Command" if platform.system() == "Darwin" else "Control"
-        targets = {"1": lambda: self.show_page("Home"), "2": self.go_to_organizer,
-                   "3": lambda: self.show_page("AutoTag"), "4": lambda: self.show_page("Cull"),
-                   "5": lambda: self.show_page("People"), "6": lambda: self.show_page("OffloadHome"),
-                   "7": lambda: self.show_page("Sync"), "8": lambda: self.show_page("HashHome")}
-
-        def nav(action):
-            # stessa regola dei pulsanti della sidebar: niente cambio pagina a lavoro in corso
-            if getattr(self, "is_scanning", False) or not self.sidebar.winfo_ismapped():
-                return "break"
-            action()
-            return "break"
-
-        for key, action in targets.items():
-            self.bind_all(f"<{mod}-Key-{key}>", lambda e, a=action: nav(a))
-        self.bind_all(f"<{mod}-comma>", lambda e: nav(lambda: self.show_page("Settings")))
-        for seq in ("plus", "equal", "KP_Add"):
-            self.bind_all(f"<{mod}-{seq}>", lambda e: self.change_ui_scaling(+self.UI_SCALE_STEP))
-        for seq in ("minus", "KP_Subtract"):
-            self.bind_all(f"<{mod}-{seq}>", lambda e: self.change_ui_scaling(-self.UI_SCALE_STEP))
-        self.bind_all(f"<{mod}-Key-0>", lambda e: self.change_ui_scaling(None))
-        self.bind_all("<F1>", lambda e: self.show_help())
-
     def show_help(self):
-        m = self._shortcut_mod_label()
         ergo.show_help(self, [
             ("Tab / Maiusc+Tab", "Passa al controllo successivo / precedente"),
             ("Spazio / Invio", "Attiva il pulsante, la casella o il menu selezionato"),
             ("Esc", "Chiude la finestra di dialogo (equivale ad Annulla/Salta)"),
-            *[(f"{m}+{k}", f"Vai a {label}") for k, label in self.NAV_SHORTCUTS],
-            (f"{m}+,", "Apri le Impostazioni"),
-            (f"{m}+ +  /  {m}+ -", "Ingrandisci / riduci testo e interfaccia"),
-            (f"{m}+0", "Ripristina la dimensione predefinita (100%)"),
-            ("F1", "Mostra questa guida"),
+            *[(shortcuts.display(c), shortcuts.LABELS[a]) for a, c in self.shortcuts.items() if c],
         ])
 
     def change_ui_scaling(self, delta):
@@ -1707,6 +1922,9 @@ class DatariumApp(ctk.CTk):
                 "potrebbero risultare incompleti.\n\nVuoi chiudere comunque?",
                 icon="warning", default="no"):
                 return
+        if self._options_job is not None:      # scelta cambiata un attimo prima di chiudere
+            self.after_cancel(self._options_job)
+            self._options_changed()
         self.destroy()
 
     def set_sidebar_state(self, state="normal"):
@@ -2944,7 +3162,7 @@ class DatariumApp(ctk.CTk):
         algo_row = ctk.CTkFrame(c, fg_color="transparent")
         algo_row.pack(fill="x", pady=5)
         ctk.CTkLabel(algo_row, text="Tipo di impronta (hash)", width=170, anchor="w").pack(side="left")
-        self.algo_menu = ctk.CTkOptionMenu(algo_row, values=[self.HASH_AUTO, "SHA-256", "MD5", "SHA-1", "xxHash64"], variable=self.selected_hash_algo, width=210)
+        self.algo_menu = ctk.CTkOptionMenu(algo_row, values=[self.HASH_AUTO] + self.HASH_CHOICES, variable=self.selected_hash_algo, width=210)
         self.algo_menu.pack(side="left")
         ctk.CTkCheckBox(c, text="Verifica rapida: legge solo 3 parti di ogni file, meno sicura", variable=self.hash_quick_mode).pack(anchor="w", pady=5)
         ctk.CTkCheckBox(c, text="Spegni il PC al termine (annullabile, solo se non ci sono differenze)", variable=self.hash_shutdown_after).pack(anchor="w", pady=5)
@@ -4274,13 +4492,13 @@ class DatariumApp(ctk.CTk):
             ctk.CTkLabel(line, text=label, width=150, anchor="w").pack(side="left")
             return line
         self.opt_off_algo = ctk.CTkOptionMenu(option("Controllo dei file"), variable=self.offload_algo,
-                                              values=["xxHash64", "SHA-256", "MD5", "Solo Dimensione"], height=34, width=210)
+                                              values=self.COPY_CHECKS, height=34, width=210)
         self.opt_off_algo.pack(side="left")
         # Sottocartella nella destinazione, invece di ricopiare solo la struttura della sorgente
         naming_row = option("Sottocartella")
         self.opt_off_naming = ctk.CTkOptionMenu(
             naming_row, variable=self.offload_naming_scheme,
-            values=["Nessuna (mirror sorgente)", "Data odierna", "Nome sorgente", "Numerazione automatica", "Personalizzato"],
+            values=self.NAMING_SCHEMES,
             height=34, width=210, command=lambda _v: self._update_naming_prefix_visibility())
         self.opt_off_naming.pack(side="left")
         self.ent_off_naming_prefix = ctk.CTkEntry(naming_row, textvariable=self.offload_naming_prefix, placeholder_text="Prefisso (es. Offload)", height=34, width=160)

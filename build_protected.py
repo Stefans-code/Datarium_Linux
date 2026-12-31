@@ -35,7 +35,7 @@ STAGE = os.path.join(ROOT, "build_src")
 CORE_MODULES = ["ai_engine.py", "license_manager.py", "face_memory.py", "report_generator.py"]
 # Moduli importati da main.py ma senza logica da proteggere: restano .py normali
 # nel bundle (PyInstaller li include comunque grazie agli --hidden-import).
-PLAIN_MODULES = ["disk_benchmark.py", "system_actions.py", "disk_sync.py", "ergonomics.py", "brand.py", "culling.py", "move_journal.py", "xmp_sidecar.py", "raw_preview.py", "ffmpeg_tools.py", "constellation.py", "folder_tidy.py", "preview_gallery.py", "ui_icons.py"]
+PLAIN_MODULES = ["disk_benchmark.py", "system_actions.py", "disk_sync.py", "ergonomics.py", "brand.py", "culling.py", "move_journal.py", "xmp_sidecar.py", "raw_preview.py", "ffmpeg_tools.py", "constellation.py", "folder_tidy.py", "preview_gallery.py", "ui_icons.py", "shortcuts.py"]
 APP_SRC = "main.py"
 APP_DST = "datarium_app.py"
 
@@ -217,6 +217,7 @@ def main():
         "--hidden-import=folder_tidy",
         "--hidden-import=preview_gallery",
         "--hidden-import=ui_icons",
+        "--hidden-import=shortcuts",
         "--hidden-import=system_actions",
         "--hidden-import=PIL",
         "--hidden-import=pypdf",

@@ -51,8 +51,18 @@ mcNC+Kw8Srh5GkJ6qORapRSXXnoN6HPoYR3EwJI4WAkGOagorVcKImseUIXaJ7FA
             # Fallback alla cartella corrente se tutto fallisce
             return "license.datarium"
 
+    _hwid = None
+
+    @classmethod
+    def get_hwid(cls):
+        """Codice del computer: non cambia mentre il programma e' aperto, si calcola una volta sola
+        (su Windows avvia PowerShell e costa circa un secondo)."""
+        if cls._hwid is None:
+            cls._hwid = cls._read_hwid()
+        return cls._hwid
+
     @staticmethod
-    def get_hwid():
+    def _read_hwid():
         """Genera un HWID unico e fisso per il PC (Windows o macOS)."""
         system = platform.system()
         try:
@@ -160,14 +170,22 @@ mcNC+Kw8Srh5GkJ6qORapRSXXnoN6HPoYR3EwJI4WAkGOagorVcKImseUIXaJ7FA
         except Exception:
             return None
 
-    def _revoca_locale(self, motivo):
-        if os.path.exists(self.license_path):
-            try: os.remove(self.license_path)
-            except Exception: pass
+    def _revoca_locale(self, motivo, token):
+        """Toglie la licenza revocata, ma solo se il file contiene ancora quella: durante il controllo
+        in sottofondo l'utente potrebbe averne caricata una nuova."""
+        try:
+            with open(self.license_path, "r") as f:
+                stesso = f.read().strip() == token
+            if stesso:
+                os.remove(self.license_path)
+        except Exception:
+            pass
         return False, motivo
 
-    def verify_license(self, token=None):
+    def verify_license(self, token=None, online=True):
         """Verifica se la licenza è valida per questo hardware.
+        online=False controlla solo firma, prodotto, computer e scadenza: e' immediato e non usa la
+        rete. La revoca (online=True) puo' richiedere secondi: mai sul thread dell'interfaccia.
         Licenze nuove: contengono `product` (deve essere Datarium) e `lid` (id licenza, verificato
         online). Licenze emesse prima della 1.4.4: senza questi campi restano valide e usano il
         controllo online per computer di sempre."""
@@ -197,10 +215,10 @@ mcNC+Kw8Srh5GkJ6qORapRSXXnoN6HPoYR3EwJI4WAkGOagorVcKImseUIXaJ7FA
 
             # Revoca online: per singola licenza se c'e' `lid`, altrimenti per computer
             lid = payload.get("lid")
-            online_valid = (self.check_license_by_id(lid, current_hwid) if lid
-                            else self.check_online_validation(current_hwid))
+            online_valid = None if not online else (self.check_license_by_id(lid, current_hwid) if lid
+                                                    else self.check_online_validation(current_hwid))
             if online_valid is False:
-                return self._revoca_locale("Licenza revocata o terminata (Database validation failed)")
+                return self._revoca_locale("Licenza revocata o terminata", token)
 
             # Controllo Scadenza
             exp = datetime.fromtimestamp(payload['exp'], tz=timezone.utc)

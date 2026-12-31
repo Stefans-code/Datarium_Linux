@@ -41,6 +41,7 @@ brand.install()
 import re
 import platform
 import threading
+import time
 import shutil
 import pathlib
 from tkinter import filedialog
@@ -271,7 +272,7 @@ class DatariumApp(ctk.CTk):
         self.source_folder = ctk.StringVar(value="")
         self.control_folder = ctk.StringVar(value="")
         self.backup_folder = ctk.StringVar(value="")
-        self.is_licensed, self.license_status = self.license.verify_license()
+        self.is_licensed, self.license_status = self.license.verify_license(online=False)
         self.is_ai_loaded = False
         self.stop_ai = False
         self.last_groups = {}
@@ -1737,13 +1738,41 @@ class DatariumApp(ctk.CTk):
 
         threading.Thread(target=check_upd_bg, daemon=True).start()
 
+    LICENSE_CHECK_EVERY = 600      # secondi tra un controllo di revoca e il successivo
+
+    def _check_license_online(self):
+        """Controllo di revoca sul server, in sottofondo: l'interfaccia non aspetta mai la rete."""
+        now = time.monotonic()
+        if not self.is_licensed or now - getattr(self, "_license_checked_at", -1e9) < self.LICENSE_CHECK_EVERY:
+            return
+        self._license_checked_at = now
+
+        def bg():
+            ok, msg = self.license.verify_license()
+            if not ok:
+                try:
+                    self.after(0, lambda: self._license_refused(msg))
+                except Exception:
+                    pass      # programma chiuso nel frattempo
+        # con after parte solo a finestra attiva: prima, la risposta non potrebbe tornare all'interfaccia
+        self.after(300, lambda: threading.Thread(target=bg, daemon=True).start())
+
+    def _license_refused(self, msg):
+        if self.license.verify_license(online=False)[0]:
+            return            # nel frattempo e' stata caricata una licenza nuova
+        self.is_licensed, self.license_status = False, msg
+        if not getattr(self, "is_scanning", False):      # un lavoro gia' iniziato si lascia finire
+            self.show_page("Settings")
+        self.lic_status_lbl.configure(text=f"Stato: {msg}", text_color=ergo.ERROR)
+
     def show_page(self, name):
         # Impedisci navigazione se è in corso una scansione
         if getattr(self, 'is_scanning', False):
             return
 
         # Ogni servizio deve essere sotto licenza, se non c'è licenza reindirizza a Settings
-        self.is_licensed, self.license_status = self.license.verify_license()
+        self.is_licensed, self.license_status = self.license.verify_license(online=False)
+        self._check_license_online()
         if not self.is_licensed and name not in ["Setup", "Settings"]:
             name = "Settings"
             self.show_settings_tab("Generale")      # li' c'e' la licenza
@@ -1955,7 +1984,7 @@ class DatariumApp(ctk.CTk):
 
     def go_to_preview(self):
         # Re-check license status just before preview to catch revoked licenses
-        self.is_licensed, self.license_status = self.license.verify_license()
+        self.is_licensed, self.license_status = self.license.verify_license(online=False)
         if not self.is_licensed:
             self.show_page("Settings")
             self.lic_status_lbl.configure(text=f"Stato: {self.license_status}", text_color=ergo.ERROR)
